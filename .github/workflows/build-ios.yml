@@ -12,12 +12,15 @@ jobs:
   build-ios:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       - name: Generate Xcode Project
         working-directory: ios
         run: |
-          brew install xcodegen
+          curl -fL -o xcodegen.zip https://github.com/yonaskolb/XcodeGen/releases/download/2.49.0/xcodegen.zip
+          echo "ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53  xcodegen.zip" | shasum -a 256 -c -
+          unzip -q xcodegen.zip
+          sudo ./xcodegen/install.sh /usr/local
           xcodegen generate
 
       - name: Archive Unsigned iOS App
@@ -39,12 +42,12 @@ jobs:
           cp -r ios/build/CalorAI.xcarchive/Products/Applications/CalorAI.app Payload/
           zip -r CalorAI-${{ github.ref_name }}.ipa Payload
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: CalorAI-unsigned-ipa
           path: CalorAI-*.ipa
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         if: startsWith(github.ref, 'refs/tags/')
         with:
           files: "CalorAI-*.ipa"
