@@ -60,6 +60,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -106,7 +108,7 @@ data class Cfg(
     val profileUpdatedAt: Long = 0L
 )
 
-data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo")
+data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo", val updatedAt: Long = System.currentTimeMillis())
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
 data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val weights: Map<String, Double>, val deletedIds: Set<Long>, val statusText: String)
 data class AndroidRelease(val version: String, val apkUrl: String, val releaseUrl: String)
@@ -173,10 +175,19 @@ fun n(x: Double) = String.format(Locale.ITALY, "%,d", x.roundToLong())
 fun nInt(x: Int) = String.format(Locale.ITALY, "%,d", x)
 fun fmtEdit(d: Double) = if (d % 1.0 == 0.0) d.roundToLong().toString() else String.format(Locale.US, "%.1f", d)
 
-fun loadCfg(sp: SharedPreferences): Cfg {
+fun loadCfg(context: Context, sp: SharedPreferences): Cfg {
     val d = Cfg()
+    val legacyKey = sp.getString("key", "") ?: ""
+    val legacyGitHub = sp.getString("ghToken", "") ?: ""
+    val secure = SecureCredentials.load(context)
+    val key = secure.first.ifBlank { legacyKey }
+    val githubPat = secure.second.ifBlank { legacyGitHub }
+    if (legacyKey.isNotBlank() || legacyGitHub.isNotBlank()) {
+        SecureCredentials.save(context, key, githubPat)
+        sp.edit().remove("key").remove("ghToken").apply()
+    }
     return Cfg(
-        key = sp.getString("key", d.key) ?: d.key,
+        key = key,
         model = sp.getString("model", d.model) ?: d.model,
         visionModel = sp.getString("visionModel", d.visionModel) ?: d.visionModel,
         url = sp.getString("url", d.url) ?: d.url,
@@ -186,27 +197,30 @@ fun loadCfg(sp: SharedPreferences): Cfg {
         w = sp.getFloat("w", d.w.toFloat()).toDouble(),
         act = sp.getFloat("act", d.act.toFloat()).toDouble(),
         def = sp.getInt("def", d.def),
-        ghToken = sp.getString("ghToken", d.ghToken) ?: d.ghToken,
+        ghToken = githubPat,
         gistId = sp.getString("gistId", d.gistId) ?: d.gistId,
         profileUpdatedAt = sp.getLong("profileUpdatedAt", d.profileUpdatedAt)
     )
 }
 
-fun saveCfg(sp: SharedPreferences, c: Cfg) = sp.edit()
-    .putString("key", c.key)
-    .putString("model", c.model)
-    .putString("visionModel", c.visionModel)
-    .putString("url", c.url)
-    .putBoolean("male", c.male)
-    .putInt("age", c.age)
-    .putInt("h", c.h)
-    .putFloat("w", c.w.toFloat())
-    .putFloat("act", c.act.toFloat())
-    .putInt("def", c.def)
-    .putString("ghToken", c.ghToken)
-    .putString("gistId", c.gistId)
-    .putLong("profileUpdatedAt", c.profileUpdatedAt)
-    .apply()
+fun saveCfg(context: Context, sp: SharedPreferences, c: Cfg) {
+    sp.edit()
+        .putString("model", c.model)
+        .putString("visionModel", c.visionModel)
+        .putString("url", c.url)
+        .putBoolean("male", c.male)
+        .putInt("age", c.age)
+        .putInt("h", c.h)
+        .putFloat("w", c.w.toFloat())
+        .putFloat("act", c.act.toFloat())
+        .putInt("def", c.def)
+        .remove("key")
+        .remove("ghToken")
+        .putString("gistId", c.gistId)
+        .putLong("profileUpdatedAt", c.profileUpdatedAt)
+        .apply()
+    SecureCredentials.save(context, c.key, c.ghToken)
+}
 
 fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
     val o = JSONObject(sp.getString("log", "{}") ?: "{}")
@@ -215,7 +229,7 @@ fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
         List(a.length()) { i ->
             val e = a.getJSONObject(i)
             val rawMeal = e.optString("meal", "Pranzo")
-            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo")
+            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
         }
     }
 }.getOrDefault(emptyMap())
@@ -225,7 +239,7 @@ fun saveLog(sp: SharedPreferences, m: Map<String, List<Entry>>) {
     m.forEach { (k, v) ->
         if (v.isNotEmpty()) {
             o.put(k, JSONArray(v.map { e ->
-                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f).put("meal", if (e.meal in MEALS) e.meal else "Pranzo")
+                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f).put("meal", if (e.meal in MEALS) e.meal else "Pranzo").put("updatedAt", e.updatedAt)
             }))
         }
     }
@@ -318,6 +332,7 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: M
                     .put("c", e.c)
                     .put("f", e.f)
                     .put("meal", if (e.meal in MEALS) e.meal else "Pranzo")
+                    .put("updatedAt", e.updatedAt)
             }))
         }
     }
@@ -429,7 +444,7 @@ suspend fun syncWithGist(
                     remoteLog[dayKey] = List(arr.length()) { i ->
                         val e = arr.getJSONObject(i)
                         val rawMeal = e.optString("meal", "Pranzo")
-                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo")
+                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
                     }
                 }
             }
@@ -441,7 +456,12 @@ suspend fun syncWithGist(
     allDays.forEach { dayKey ->
         val byId = LinkedHashMap<Long, Entry>()
         remoteLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
-        localLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
+        localLog[dayKey].orEmpty().forEach { localEntry ->
+            if (localEntry.id !in mergedDeleted) {
+                val existing = byId[localEntry.id]
+                if (existing == null || localEntry.updatedAt >= existing.updatedAt) byId[localEntry.id] = localEntry
+            }
+        }
         if (byId.isNotEmpty()) {
             mergedLog[dayKey] = byId.values.toList()
         }
@@ -690,7 +710,8 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 fun App(sp: SharedPreferences) {
-    var cfg by remember { mutableStateOf(loadCfg(sp)) }
+    val context = LocalContext.current
+    var cfg by remember { mutableStateOf(loadCfg(context, sp)) }
     var log by remember { mutableStateOf(loadLog(sp)) }
     var deletedIds by remember { mutableStateOf(loadDeleted(sp)) }
     var weights by remember { mutableStateOf(loadWeights(sp)) }
@@ -706,8 +727,8 @@ fun App(sp: SharedPreferences) {
     var availableUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     var weightDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val context = LocalContext.current
     val focus = LocalFocusManager.current
+    var syncJob by remember { mutableStateOf<Job?>(null) }
     val k = day.toString()
     val list = log[k].orEmpty()
 
@@ -718,12 +739,15 @@ fun App(sp: SharedPreferences) {
         currentDeleted: Set<Long> = deletedIds,
         showToastMsg: Boolean = false
     ) {
-        if (currentCfg.ghToken.isBlank() || syncing) return
-        syncing = true
-        scope.launch {
+        if (currentCfg.ghToken.isBlank()) return
+        syncJob?.cancel()
+        syncJob = scope.launch {
+            if (!showToastMsg) delay(4000)
+            if (syncing) return@launch
+            syncing = true
             try {
                 val res = syncWithGist(currentCfg, currentLog, currentWeights, currentDeleted)
-                cfg = res.cfg; saveCfg(sp, res.cfg)
+                cfg = res.cfg; saveCfg(context, sp, res.cfg)
                 log = res.log; saveLog(sp, res.log)
                 weights = res.weights; saveWeights(sp, res.weights)
                 deletedIds = res.deletedIds; saveDeleted(sp, res.deletedIds)
@@ -1032,7 +1056,7 @@ fun App(sp: SharedPreferences) {
                         if (k == LocalDate.now().toString()) {
                             val updatedCfg = cfg.copy(w = value.coerceIn(30.0, 350.0), profileUpdatedAt = System.currentTimeMillis())
                             cfg = updatedCfg
-                            saveCfg(sp, updatedCfg)
+                            saveCfg(context, sp, updatedCfg)
                         }
                         triggerSync(currentWeights = updatedWeights)
                     }
@@ -1049,7 +1073,7 @@ fun App(sp: SharedPreferences) {
             onSave = { newCfg ->
                 val withTs = newCfg.copy(profileUpdatedAt = System.currentTimeMillis())
                 cfg = withTs
-                saveCfg(sp, withTs)
+                saveCfg(context, sp, withTs)
                 dlg = false
                 if (withTs.ghToken.isNotBlank()) {
                     triggerSync(currentCfg = withTs, showToastMsg = true)
