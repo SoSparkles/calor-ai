@@ -1,4 +1,4 @@
-# CalorAI (Android + Web + iOS)
+# CalorAI
 
 Applicazione multi-piattaforma per gestire il deficit calorico, i macronutrienti e il peso corporeo tramite intelligenza artificiale, composta da app Android nativa (**Kotlin + Jetpack Compose**), Web App (**React + Vite + Tailwind CSS**) e app iOS nativa (**SwiftUI**).
 
@@ -20,7 +20,7 @@ La Web App viene compilata automaticamente dalla cartella `web/` tramite GitHub 
 1. Assicurati che la repository sia **Pubblica** (richiesto da GitHub Pages sui piani gratuiti).
 2. Vai su **Settings → Pages** della repository.
 3. In **Build and deployment**, imposta **Source** su **GitHub Actions**.
-4. Ogni push su `main` che modifica `web/` avvia **Deploy Web to GitHub Pages** e pubblica il sito su `https://sosparkles.github.io/deficit-tracker/`.
+4. Ogni push su `main` che modifica `web/` avvia **Deploy Web to GitHub Pages** e pubblica il sito su `https://sosparkles.github.io/calor-ai/`.
 
 ### Sviluppo locale (Web)
 ```bash
