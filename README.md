@@ -20,12 +20,14 @@ La Web App viene compilata automaticamente dalla cartella `web/` tramite GitHub 
 1. Assicurati che la repository sia **Pubblica** (richiesto da GitHub Pages sui piani gratuiti).
 2. Vai su **Settings → Pages** della repository.
 3. In **Build and deployment**, imposta **Source** su **GitHub Actions**.
-4. Ogni push su `main` che modifica `web/` avvia **Deploy Web to GitHub Pages** e pubblica il sito su `https://sosparkles.github.io/calor-ai/`.
+4. Quando pubblichi una versione creando un tag (`v*` o numerico, ad esempio `v1.2.3`), **Deploy Web to GitHub Pages** compila e pubblica il sito su `https://sosparkles.github.io/calor-ai/`, insieme ai workflow di release.
+
+GitHub Pages è pubblico: chiunque abbia il link può usare la versione pubblicata. Per provare le modifiche prima della release, avvia la Web App localmente; la preview su `localhost` è accessibile dal tuo dispositivo e non viene pubblicata.
 
 ### Sviluppo locale (Web)
 ```bash
 cd web
-npm install
+npm ci
 npm run dev
 ```
 

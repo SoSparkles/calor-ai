@@ -2,10 +2,7 @@ name: Deploy Web to GitHub Pages
 
 on:
   push:
-    branches: [main]
-    paths:
-      - 'web/**'
-  workflow_dispatch:
+    tags: ['v*', '[0-9]*']
 
 permissions:
   contents: read
