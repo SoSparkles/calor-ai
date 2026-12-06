@@ -10,6 +10,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.Settings
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -111,7 +112,10 @@ fun fetchLatestAndroidRelease(): AndroidRelease? = runCatching {
     connection.readTimeout = 15_000
     if (connection.responseCode != 200) return@runCatching null
     val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-    val tag = release.optString("tag_name").removePrefix("v")
+    val rawTag = release.optString("tag_name")
+    val semVerPattern = Regex("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")
+    if (!semVerPattern.matches(rawTag)) return@runCatching null
+    val tag = rawTag.removePrefix("v")
     val releaseUrl = release.optString("html_url")
     val assets = release.optJSONArray("assets") ?: JSONArray()
     var apkUrl = ""
@@ -123,7 +127,12 @@ fun fetchLatestAndroidRelease(): AndroidRelease? = runCatching {
             break
         }
     }
-    if (tag.isBlank() || apkUrl.isBlank()) null else AndroidRelease(tag, apkUrl, releaseUrl)
+    if (tag.isBlank() || apkUrl.isBlank() || !apkUrl.startsWith("https://") ||
+        (releaseUrl.isNotBlank() && !releaseUrl.startsWith("https://"))) {
+        null
+    } else {
+        AndroidRelease(tag, apkUrl, releaseUrl)
+    }
 }.getOrNull()
 
 fun versionParts(version: String): List<Int> =
@@ -506,6 +515,17 @@ class MainActivity : ComponentActivity() {
     }
 
     fun downloadUpdate(release: AndroidRelease) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && !packageManager.canRequestPackageInstalls()) {
+            val settingsIntent = Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES).apply {
+                data = Uri.parse("package:$packageName")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (settingsIntent.resolveActivity(packageManager) != null) {
+                startActivity(settingsIntent)
+            }
+            return
+        }
+
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
         val request = DownloadManager.Request(Uri.parse(release.apkUrl)).apply {
             setTitle("Aggiornamento CalorAI")

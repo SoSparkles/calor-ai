@@ -10,20 +10,22 @@ android {
         applicationId = "app.deficit"
         minSdk = 26
         targetSdk = 35
-        versionCode = 4
-        versionName = "2.1.0"
+        val configuredVersionCode = System.getenv("CALORAI_VERSION_CODE")?.toIntOrNull()
+        val configuredVersionName = System.getenv("CALORAI_VERSION_NAME")?.trim()?.takeIf { it.isNotEmpty() }
+        versionCode = configuredVersionCode ?: 4
+        versionName = configuredVersionName ?: "2.1.0"
     }
 
     signingConfigs {
         create("release") {
             val storeFilePath = System.getenv("ANDROID_KEYSTORE_FILE")
-            val storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+            val storePasswordValue = System.getenv("ANDROID_KEYSTORE_PASSWORD")
             val keyAliasValue = System.getenv("ANDROID_KEY_ALIAS")
             val keyPasswordValue = System.getenv("ANDROID_KEY_PASSWORD")
-            if (!storeFilePath.isNullOrBlank() && !storePassword.isNullOrBlank() &&
+            if (!storeFilePath.isNullOrBlank() && !storePasswordValue.isNullOrBlank() &&
                 !keyAliasValue.isNullOrBlank() && !keyPasswordValue.isNullOrBlank()) {
                 storeFile = file(storeFilePath)
-                storePassword = storePassword
+                storePassword = storePasswordValue
                 keyAlias = keyAliasValue
                 keyPassword = keyPasswordValue
             }

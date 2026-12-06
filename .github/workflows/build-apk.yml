@@ -2,7 +2,7 @@ name: Build APK
 on:
   push:
     branches: [main]
-    tags: ['v*', '[0-9]*']
+    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: write
@@ -18,12 +18,23 @@ jobs:
       - uses: gradle/actions/setup-gradle@48b5f213c81028ace310571dc5ec0fbbca0b2947 # v4.4.3
         with:
           gradle-version: 8.9
-      - name: Set Android release version
+      - name: Validate release tag
         if: github.ref_type == 'tag'
+        env:
+          TAG_NAME: ${{ github.ref_name }}
         run: |
-          VERSION="${GITHUB_REF_NAME#v}"
-          sed -i "s/versionCode = [0-9]*/versionCode = ${GITHUB_RUN_NUMBER}/" app/build.gradle.kts
-          sed -i "s/versionName = \"[^\"]*\"/versionName = \"$VERSION\"/" app/build.gradle.kts
+          if [[ ! "$TAG_NAME" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$ ]]; then
+            echo "Invalid release tag: strict vSemVer required (for example v1.2.3)" >&2
+            exit 1
+          fi
+
+      - name: Prepare release
+        if: github.ref_type == 'tag'
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
+          printf 'CALORAI_VERSION_NAME=%s\n' "${TAG_NAME#v}" >> "$GITHUB_ENV"
+          printf 'CALORAI_VERSION_CODE=%s\n' "$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
 
       - name: Prepare release keystore
         if: github.ref_type == 'tag'
@@ -34,27 +45,43 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           if [ -z "$ANDROID_KEYSTORE_BASE64" ] || [ -z "$ANDROID_KEYSTORE_PASSWORD" ] || [ -z "$ANDROID_KEY_ALIAS" ] || [ -z "$ANDROID_KEY_PASSWORD" ]; then
-            echo "ANDROID_KEYSTORE_BASE64 secret is required for signed release APKs" >&2
+            echo "Signing secrets are required for tagged release APKs" >&2
             exit 1
           fi
           mkdir -p "$RUNNER_TEMP/android-keystore"
-          printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-keystore/release.jks"
-          echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/android-keystore/release.jks" >> "$GITHUB_ENV"
+          if ! printf '%s' "$ANDROID_KEYSTORE_BASE64" | base64 --decode > "$RUNNER_TEMP/android-keystore/release.jks"; then
+            echo "ANDROID_KEYSTORE_BASE64 is not valid base64" >&2
+            exit 1
+          fi
+          printf 'ANDROID_KEYSTORE_FILE=%s\n' "$RUNNER_TEMP/android-keystore/release.jks" >> "$GITHUB_ENV"
+      - name: Build debug APK
+        if: github.ref_type != 'tag'
+        run: gradle assembleDebug --no-daemon
+
       - name: Build release APK
+        if: github.ref_type == 'tag'
         env:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleRelease --no-daemon
-      - run: |
+
+      - name: Stage APK
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+        run: |
           mkdir -p dist-apk
-          cp app/build/outputs/apk/release/app-release.apk dist-apk/CalorAI-${{ github.ref_name }}.apk
+          if [ "${{ github.ref_type }}" = "tag" ]; then
+            cp app/build/outputs/apk/release/app-release.apk "dist-apk/CalorAI-${TAG_NAME}.apk"
+          else
+            cp app/build/outputs/apk/debug/app-debug.apk dist-apk/CalorAI-debug.apk
+          fi
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: CalorAI-debug-apk
+          name: CalorAI-apk
           path: dist-apk/CalorAI-*.apk
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
-        if: startsWith(github.ref, 'refs/tags/')
+        if: github.ref_type == 'tag'
         with:
-          files: "dist-apk/CalorAI-*.apk"
+          files: "dist-apk/*.apk"
           generate_release_notes: true
