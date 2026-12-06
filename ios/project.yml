@@ -1,0 +1,24 @@
+name: CalorAI
+options:
+  bundleIdPrefix: app.deficit
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    MARKETING_VERSION: "0.0.1"
+    CURRENT_PROJECT_VERSION: "1"
+    GENERATE_INFOPLIST_FILE: YES
+    INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
+    INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
+    INFOPLIST_KEY_UILaunchScreen_Generation: YES
+    INFOPLIST_KEY_CFBundleDisplayName: CalorAI
+    INFOPLIST_KEY_NSCameraUsageDescription: "Scatta foto ai piatti o alle etichette nutrizionali per stimare calorie e macro con l'IA."
+    INFOPLIST_KEY_NSPhotoLibraryUsageDescription: "Seleziona foto di piatti o etichette nutrizionali per stimare calorie e macro con l'IA."
+    PRODUCT_BUNDLE_IDENTIFIER: app.deficit.calorai
+    SWIFT_VERSION: "5.0"
+targets:
+  CalorAI:
+    type: application
+    platform: iOS
+    sources:
+      - Sources

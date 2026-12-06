@@ -1,0 +1,51 @@
+name: Build iOS IPA
+
+on:
+  push:
+    tags: ['v*', '[0-9]*']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Generate Xcode Project
+        working-directory: ios
+        run: |
+          brew install xcodegen
+          xcodegen generate
+
+      - name: Archive Unsigned iOS App
+        working-directory: ios
+        run: |
+          xcodebuild -project CalorAI.xcodeproj \
+            -scheme CalorAI \
+            -configuration Release \
+            -sdk iphoneos \
+            -archivePath build/CalorAI.xcarchive \
+            archive \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Package IPA
+        run: |
+          mkdir -p Payload
+          cp -r ios/build/CalorAI.xcarchive/Products/Applications/CalorAI.app Payload/
+          zip -r CalorAI-${{ github.ref_name }}.ipa Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CalorAI-unsigned-ipa
+          path: CalorAI-*.ipa
+
+      - uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/')
+        with:
+          files: "CalorAI-*.ipa"
+          generate_release_notes: true
