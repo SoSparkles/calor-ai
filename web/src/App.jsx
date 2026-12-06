@@ -39,25 +39,6 @@ export default function App() {
   const [weightModalOpen, setWeightModalOpen] = useState(false);
   const photoInputRef = useRef(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    loadSecrets().then(secrets => {
-      if (cancelled) return;
-      const legacyKey = storeRef.current.cfg.key || '';
-      const legacyToken = storeRef.current.cfg.ghToken || '';
-      const key = secrets.key || legacyKey;
-      const ghToken = secrets.ghToken || legacyToken;
-      if (legacyKey || legacyToken) {
-        saveSecrets({ key, ghToken });
-      }
-      const nextCfg = { ...storeRef.current.cfg, key, ghToken };
-      const nextStore = { ...storeRef.current, cfg: nextCfg };
-      saveLocalState(nextStore);
-      setStore(nextStore);
-    });
-    return () => { cancelled = true; };
-  }, []);
-
   const setMsg = useCallback((text, isInfo = false) => {
     setStatusMsg(text);
     setStatusIsInfo(isInfo);
@@ -99,9 +80,23 @@ export default function App() {
   );
 
   useEffect(() => {
-    if (storeRef.current.cfg.ghToken) {
-      triggerSync(false);
-    }
+    let cancelled = false;
+    loadSecrets().then(secrets => {
+      if (cancelled) return;
+      const legacyKey = storeRef.current.cfg.key || '';
+      const legacyToken = storeRef.current.cfg.ghToken || '';
+      const key = secrets.key || legacyKey;
+      const ghToken = secrets.ghToken || legacyToken;
+      if (legacyKey || legacyToken) {
+        saveSecrets({ key, ghToken });
+      }
+      const nextCfg = { ...storeRef.current.cfg, key, ghToken };
+      const nextStore = { ...storeRef.current, cfg: nextCfg };
+      saveLocalState(nextStore);
+      setStore(nextStore);
+      if (ghToken) triggerSync(false, nextStore);
+    });
+    return () => { cancelled = true; };
   }, [triggerSync]);
 
   const formattedDateLabel = useMemo(() => {
