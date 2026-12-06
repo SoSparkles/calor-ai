@@ -1,14 +1,20 @@
-# Deficit (Android)
+# CalorAI (Android + Web)
 
-App Android nativa (Kotlin + Jetpack Compose) open source per gestire il deficit calorico. Descrivi cosa hai mangiato e un modello IA stima calorie e macro.
+App Android nativa (Kotlin + Jetpack Compose) e Web App sincronizzata per gestire il deficit calorico tramite IA.
 
-## IA
-Nelle impostazioni inserisci **token**, **modello** ed eventualmente l’**endpoint**. Di default è Groq (`https://api.groq.com/openai/v1/chat/completions`); va bene qualsiasi servizio compatibile con le API OpenAI. Il token resta nelle preferenze private dell’app sul tuo telefono.
+## Funzionalità
+- **Stima IA**: descrivi cosa hai mangiato e un modello compatibile OpenAI (Groq di default) calcola kcal, proteine, carboidrati e grassi.
+- **Sync privato tra telefono e PC**: inserendo un Personal Access Token GitHub con permesso `gist`, l'app Android e il sito web si sincronizzano automaticamente tramite un Gist privato (`calorai_sync.json`), senza server esterni.
+- **Fabbisogno personalizzato**: calcolo BMR e TDEE con formula di Mifflin-St Jeor e grafico settimanale sul sito.
 
-## Ottenere l’APK
-- **GitHub Actions**: a ogni push su `main` il workflow *Build APK* compila l’app. Scarica `deficit-debug-apk` dalla pagina *Actions → ultima esecuzione → Artifacts*, poi installa l’APK sul telefono (consenti l’installazione da fonti sconosciute).
-- **Android Studio**: apri la cartella, attendi la sincronizzazione Gradle e premi Run.
+## Attivare il sito web (GitHub Pages)
+1. Vai su **Settings → Pages** della repository.
+2. In **Build and deployment**, scegli **Deploy from a branch**, seleziona **`main`** e la cartella **`/docs`**, poi clicca **Save**.
+3. Dopo ~1 minuto il sito sarà attivo su `https://sosparkles.github.io/deficit-tracker/`.
 
-Le stime IA sono approssimative. Il fabbisogno usa la formula di Mifflin-St Jeor. L’app non sostituisce il parere di un medico o di un dietista.
+## Configurare la sincronizzazione
+1. Su GitHub vai su **Settings → Developer settings → Personal access tokens → Tokens (classic)** → **Generate new token (classic)**.
+2. Seleziona **solo** la casella **`gist`** e genera il token.
+3. Incolla lo stesso token nelle impostazioni dell'app Android e del sito web: il Gist privato viene creato e collegato automaticamente.
 
 Licenza MIT.

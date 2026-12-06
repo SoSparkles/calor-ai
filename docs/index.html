@@ -1,0 +1,985 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>CalorAI — Deficit & Macro Tracker</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 108 108'%3E%3Crect width='108' height='108' rx='24' fill='%2314181A'/%3E%3Cpath d='M73.8,34.2 A28,28 0 1,0 73.8,73.8' fill='none' stroke='%237FB7A4' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M68.14,39.86 A20,20 0 1,0 68.14,68.14' fill='none' stroke='%237FB7A4' stroke-width='5' stroke-linecap='round'/%3E%3Cpath d='M62.49,45.51 A12,12 0 1,0 62.49,62.49' fill='none' stroke='%237FB7A4' stroke-width='5' stroke-linecap='round'/%3E%3Ccircle cx='69.5' cy='62.5' r='3' fill='%23D9A35F'/%3E%3C/svg%3E" />
+  <style>
+    :root {
+      --bg: #14181a;
+      --sf: #1d2326;
+      --sf2: #242b2f;
+      --ln: #2b3338;
+      --tx: #e6e9e4;
+      --mt: #8d9a96;
+      --ac: #7fb7a4;
+      --ac-dark: #0f1a16;
+      --wa: #d9a35f;
+      --rd: #d96b6b;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--tx);
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+      line-height: 1.5;
+      min-height: 100vh;
+    }
+    .container {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 20px 18px 60px;
+    }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-bottom: 18px;
+      border-bottom: 1px solid var(--ln);
+      margin-bottom: 24px;
+      gap: 12px;
+      flex-wrap: wrap;
+    }
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 12px;
+    }
+    .brand h1 {
+      font-size: 1.35rem;
+      font-weight: 700;
+      letter-spacing: -0.02em;
+    }
+    .sync-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78rem;
+      color: var(--mt);
+      background: var(--sf);
+      border: 1px solid var(--ln);
+      padding: 4px 10px;
+      border-radius: 999px;
+    }
+    .dot {
+      width: 8px;
+      height: 8px;
+      border-radius: 50%;
+      background: var(--mt);
+    }
+    .dot.ok { background: var(--ac); }
+    .dot.warn { background: var(--wa); }
+    .header-actions {
+      display: flex;
+      gap: 8px;
+      align-items: center;
+    }
+    button {
+      background: var(--sf);
+      color: var(--tx);
+      border: 1px solid var(--ln);
+      border-radius: 10px;
+      padding: 8px 14px;
+      font-size: 0.9rem;
+      font-weight: 500;
+      cursor: pointer;
+      transition: 0.15s ease;
+    }
+    button:hover:not(:disabled) { border-color: var(--ac); }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    button.primary {
+      background: var(--ac);
+      color: var(--ac-dark);
+      border-color: var(--ac);
+      font-weight: 600;
+    }
+    button.primary:hover:not(:disabled) { filter: brightness(1.07); }
+    button.ghost {
+      background: transparent;
+      border-color: transparent;
+      color: var(--mt);
+      padding: 6px 10px;
+    }
+    button.ghost:hover { color: var(--tx); }
+    .grid {
+      display: grid;
+      grid-template-columns: 340px 1fr;
+      gap: 20px;
+      align-items: start;
+    }
+    @media (max-width: 800px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--sf);
+      border: 1px solid var(--ln);
+      border-radius: 18px;
+      padding: 20px;
+    }
+    .date-nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .date-nav button { padding: 6px 12px; font-size: 1.1rem; }
+    .date-label {
+      font-weight: 600;
+      font-size: 1.05rem;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .ring-wrap {
+      position: relative;
+      width: 210px;
+      height: 210px;
+      margin: 10px auto 14px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+    .ring-wrap svg {
+      transform: rotate(-90deg);
+      width: 210px;
+      height: 210px;
+    }
+    .ring-center {
+      position: absolute;
+      text-align: center;
+    }
+    .ring-num {
+      font-family: Georgia, serif;
+      font-size: 2.5rem;
+      font-weight: 700;
+      line-height: 1.1;
+    }
+    .ring-sub {
+      color: var(--mt);
+      font-size: 0.82rem;
+      margin-top: 2px;
+    }
+    .target-meta {
+      text-align: center;
+      color: var(--mt);
+      font-size: 0.83rem;
+      margin-bottom: 16px;
+    }
+    .macros {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+    .macro-box {
+      background: var(--bg);
+      border: 1px solid var(--ln);
+      border-radius: 12px;
+      padding: 10px 8px;
+      text-align: center;
+    }
+    .macro-val { font-weight: 700; font-size: 0.98rem; }
+    .macro-lbl { color: var(--mt); font-size: 0.76rem; }
+    .chart-card { margin-top: 16px; }
+    .chart-title {
+      font-size: 0.85rem;
+      color: var(--mt);
+      margin-bottom: 12px;
+      display: flex;
+      justify-content: space-between;
+    }
+    .bars {
+      display: grid;
+      grid-template-columns: repeat(7, 1fr);
+      gap: 8px;
+      height: 110px;
+      align-items: end;
+    }
+    .bar-col {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 6px;
+      height: 100%;
+      justify-content: end;
+      cursor: pointer;
+    }
+    .bar-track {
+      width: 100%;
+      max-width: 28px;
+      height: 82px;
+      background: var(--bg);
+      border-radius: 8px;
+      display: flex;
+      align-items: end;
+      overflow: hidden;
+      border: 1px solid var(--ln);
+    }
+    .bar-fill {
+      width: 100%;
+      background: var(--ac);
+      border-radius: 6px;
+      transition: height 0.25s ease;
+    }
+    .bar-fill.over { background: var(--wa); }
+    .bar-day { font-size: 0.72rem; color: var(--mt); }
+    .bar-col.active .bar-day { color: var(--ac); font-weight: 700; }
+    .input-row {
+      display: flex;
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+    input, select {
+      width: 100%;
+      background: var(--bg);
+      color: var(--tx);
+      border: 1px solid var(--ln);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.95rem;
+      outline: none;
+    }
+    input:focus, select:focus { border-color: var(--ac); }
+    .status-msg {
+      font-size: 0.85rem;
+      color: var(--wa);
+      margin-bottom: 10px;
+      min-height: 20px;
+    }
+    .status-msg.info { color: var(--ac); }
+    .entry-list {
+      display: flex;
+      flex-direction: column;
+    }
+    .entry-item {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 6px;
+      border-bottom: 1px solid var(--ln);
+      gap: 10px;
+      border-radius: 8px;
+    }
+    .entry-item:hover { background: rgba(255,255,255,0.02); }
+    .entry-info { flex: 1; cursor: pointer; }
+    .entry-name { font-weight: 500; }
+    .entry-macros { color: var(--mt); font-size: 0.8rem; }
+    .entry-kcal { font-weight: 700; white-space: nowrap; }
+    .empty-state {
+      text-align: center;
+      color: var(--mt);
+      padding: 36px 16px;
+      font-size: 0.92rem;
+    }
+    dialog {
+      background: var(--sf);
+      color: var(--tx);
+      border: 1px solid var(--ln);
+      border-radius: 18px;
+      padding: 22px;
+      max-width: 460px;
+      width: calc(100% - 28px);
+      margin: auto;
+    }
+    dialog::backdrop { background: rgba(0, 0, 0, 0.72); }
+    dialog h2 { font-size: 1.15rem; margin-bottom: 14px; }
+    .section-lbl {
+      font-size: 0.8rem;
+      font-weight: 700;
+      color: var(--ac);
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      margin: 14px 0 8px;
+    }
+    .field { margin-bottom: 10px; }
+    .field label {
+      display: block;
+      font-size: 0.8rem;
+      color: var(--mt);
+      margin-bottom: 4px;
+    }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+    .dialog-actions {
+      display: flex;
+      justify-content: flex-end;
+      gap: 8px;
+      margin-top: 16px;
+    }
+    .hint {
+      font-size: 0.78rem;
+      color: var(--mt);
+      margin-top: 6px;
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <header>
+    <div class="brand">
+      <svg width="36" height="36" viewBox="0 0 108 108" aria-hidden="true">
+        <rect width="108" height="108" rx="24" fill="#1D2326" stroke="#2B3338" stroke-width="2"/>
+        <path d="M73.8,34.2 A28,28 0 1,0 73.8,73.8" fill="none" stroke="#7FB7A4" stroke-width="5.2" stroke-linecap="round"/>
+        <path d="M68.14,39.86 A20,20 0 1,0 68.14,68.14" fill="none" stroke="#7FB7A4" stroke-width="5.2" stroke-linecap="round"/>
+        <path d="M62.49,45.51 A12,12 0 1,0 62.49,62.49" fill="none" stroke="#7FB7A4" stroke-width="5.2" stroke-linecap="round"/>
+        <circle cx="69.5" cy="62.5" r="3.2" fill="#D9A35F"/>
+      </svg>
+      <div>
+        <h1>CalorAI</h1>
+        <div class="sync-pill" id="syncPill">
+          <span class="dot" id="syncDot"></span>
+          <span id="syncText">Sync non configurato</span>
+        </div>
+      </div>
+    </div>
+    <div class="header-actions">
+      <button id="btnSync" title="Sincronizza ora">↻ Sync</button>
+      <button id="btnSettings">Impostazioni</button>
+    </div>
+  </header>
+
+  <div class="grid">
+    <div>
+      <div class="card">
+        <div class="date-nav">
+          <button id="prevDay" aria-label="Giorno precedente">‹</button>
+          <div class="date-label" id="todayBtn" title="Torna a oggi">Oggi</div>
+          <button id="nextDay" aria-label="Giorno successivo">›</button>
+        </div>
+
+        <div class="ring-wrap">
+          <svg viewBox="0 0 210 210">
+            <circle cx="105" cy="105" r="92" fill="none" stroke="#14181A" stroke-width="14"/>
+            <circle id="ringArc" cx="105" cy="105" r="92" fill="none" stroke="#7FB7A4" stroke-width="14"
+              stroke-linecap="round" stroke-dasharray="578.05" stroke-dashoffset="578.05"/>
+          </svg>
+          <div class="ring-center">
+            <div class="ring-num" id="remNum">0</div>
+            <div class="ring-sub" id="remSub">kcal rimaste</div>
+          </div>
+        </div>
+
+        <div class="target-meta" id="targetMeta">Obiettivo 0 kcal</div>
+
+        <div class="macros">
+          <div class="macro-box"><div class="macro-val" id="mP">0 g</div><div class="macro-lbl">Proteine</div></div>
+          <div class="macro-box"><div class="macro-val" id="mC">0 g</div><div class="macro-lbl">Carboidrati</div></div>
+          <div class="macro-box"><div class="macro-val" id="mF">0 g</div><div class="macro-lbl">Grassi</div></div>
+        </div>
+      </div>
+
+      <div class="card chart-card">
+        <div class="chart-title">
+          <span>Ultimi 7 giorni</span>
+          <span id="avg7d">Media: 0 kcal</span>
+        </div>
+        <div class="bars" id="bars7d"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <form class="input-row" id="foodForm">
+        <input type="text" id="foodInput" placeholder="Es. 120g pasta al pomodoro e 150g petto di pollo..." autocomplete="off" />
+        <button type="submit" class="primary" id="btnEstimate">Stima</button>
+        <button type="button" id="btnManual" title="Aggiungi manualmente">+</button>
+      </form>
+      <div class="status-msg" id="statusMsg"></div>
+      <div class="entry-list" id="entryList"></div>
+    </div>
+  </div>
+</div>
+
+<!-- Dialog Impostazioni -->
+<dialog id="settingsDlg">
+  <h2>Impostazioni CalorAI</h2>
+  <form id="settingsForm">
+    <div class="section-lbl">Sync Automatico (GitHub Gist Privato)</div>
+    <div class="field">
+      <label>Token GitHub (permesso <code>gist</code>)</label>
+      <input type="password" id="cfgGhToken" placeholder="ghp_... oppure github_pat_..." />
+    </div>
+    <div class="field">
+      <label>Gist ID (lascia vuoto per trovarlo o crearlo in automatico)</label>
+      <input type="text" id="cfgGistId" placeholder="Auto-rilevato dall'app Android" />
+    </div>
+
+    <div class="section-lbl">Intelligenza Artificiale</div>
+    <div class="field">
+      <label>Token API IA (Groq / OpenAI)</label>
+      <input type="password" id="cfgAiKey" placeholder="gsk_..." />
+    </div>
+    <div class="row-2">
+      <div class="field">
+        <label>Modello</label>
+        <input type="text" id="cfgModel" />
+      </div>
+      <div class="field">
+        <label>Endpoint</label>
+        <input type="text" id="cfgUrl" />
+      </div>
+    </div>
+
+    <div class="section-lbl">Profilo & Fabbisogno</div>
+    <div class="row-2">
+      <div class="field">
+        <label>Sesso</label>
+        <select id="cfgMale">
+          <option value="false">Donna</option>
+          <option value="true">Uomo</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Età</label>
+        <input type="number" id="cfgAge" min="10" max="120" />
+      </div>
+    </div>
+    <div class="row-2">
+      <div class="field">
+        <label>Altezza (cm)</label>
+        <input type="number" id="cfgH" min="100" max="250" />
+      </div>
+      <div class="field">
+        <label>Peso (kg)</label>
+        <input type="number" step="0.1" id="cfgW" min="30" max="350" />
+      </div>
+    </div>
+    <div class="row-2">
+      <div class="field">
+        <label>Attività fisica</label>
+        <select id="cfgAct">
+          <option value="1.2">Sedentaria</option>
+          <option value="1.375">Leggera (1–3/sett)</option>
+          <option value="1.55">Moderata (3–5/sett)</option>
+          <option value="1.725">Alta (6–7/sett)</option>
+        </select>
+      </div>
+      <div class="field">
+        <label>Deficit (kcal)</label>
+        <input type="number" id="cfgDef" min="0" max="2500" />
+      </div>
+    </div>
+    <p class="hint">I token sono salvati solo nel browser locale e non vengono mai caricati sul Gist.</p>
+    <div class="dialog-actions">
+      <button type="button" id="closeSettings">Annulla</button>
+      <button type="submit" class="primary">Salva e Sincronizza</button>
+    </div>
+  </form>
+</dialog>
+
+<!-- Dialog Aggiungi / Modifica Alimento -->
+<dialog id="entryDlg">
+  <h2 id="entryDlgTitle">Aggiungi alimento</h2>
+  <form id="entryForm">
+    <input type="hidden" id="entryId" />
+    <div class="field">
+      <label>Nome alimento</label>
+      <input type="text" id="entryName" required />
+    </div>
+    <div class="row-2">
+      <div class="field">
+        <label>Calorie (kcal)</label>
+        <input type="number" step="0.1" id="entryKcal" required />
+      </div>
+      <div class="field">
+        <label>Proteine (g)</label>
+        <input type="number" step="0.1" id="entryP" value="0" />
+      </div>
+    </div>
+    <div class="row-2">
+      <div class="field">
+        <label>Carboidrati (g)</label>
+        <input type="number" step="0.1" id="entryC" value="0" />
+      </div>
+      <div class="field">
+        <label>Grassi (g)</label>
+        <input type="number" step="0.1" id="entryF" value="0" />
+      </div>
+    </div>
+    <div class="dialog-actions">
+      <button type="button" id="closeEntry">Annulla</button>
+      <button type="submit" class="primary">Salva</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const SYNC_FILENAME = 'calorai_sync.json';
+const PROMPT = 'Sei un nutrizionista. Stima calorie e macronutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi e un elemento per ogni alimento.';
+
+const DEFAULT_CFG = {
+  key: '',
+  model: 'llama-3.3-70b-versatile',
+  url: 'https://api.groq.com/openai/v1/chat/completions',
+  male: false,
+  age: 30,
+  h: 170,
+  w: 70.0,
+  act: 1.375,
+  def: 500,
+  ghToken: '',
+  gistId: '',
+  profileUpdatedAt: 0
+};
+
+let cfg = { ...DEFAULT_CFG, ...JSON.parse(localStorage.getItem('calorai_cfg') || '{}') };
+let log = JSON.parse(localStorage.getItem('calorai_log') || '{}');
+let deletedIds = new Set(JSON.parse(localStorage.getItem('calorai_del') || '[]'));
+let currentDate = localDateStr(new Date());
+let isSyncing = false;
+
+function saveState() {
+  localStorage.setItem('calorai_cfg', JSON.stringify(cfg));
+  localStorage.setItem('calorai_log', JSON.stringify(log));
+  localStorage.setItem('calorai_del', JSON.stringify([...deletedIds].slice(-500)));
+}
+
+function localDateStr(d) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+function parseLocalDate(str) {
+  const [y, m, d] = str.split('-').map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function shiftDate(str, days) {
+  const d = parseLocalDate(str);
+  d.setDate(d.getDate() + days);
+  return localDateStr(d);
+}
+
+function nextId(offset = 0) {
+  return Date.now() * 1000 + (offset % 1000);
+}
+
+function fmtNum(v) {
+  return Math.round(v).toLocaleString('it-IT');
+}
+
+function calcTarget(c) {
+  const bmr = 10 * c.w + 6.25 * c.h - 5 * c.age + (c.male ? 5 : -161);
+  const tdee = bmr * c.act;
+  const floor = c.male ? 1500 : 1200;
+  const raw = tdee - c.def;
+  return {
+    tdee,
+    t: Math.round(Math.max(raw, floor)),
+    clamped: raw < floor
+  };
+}
+
+function setSyncStatus(state, text) {
+  const dot = document.getElementById('syncDot');
+  const lbl = document.getElementById('syncText');
+  dot.className = 'dot' + (state === 'ok' ? ' ok' : state === 'warn' ? ' warn' : '');
+  lbl.textContent = text;
+}
+
+function setMsg(text, isInfo = false) {
+  const el = document.getElementById('statusMsg');
+  el.textContent = text;
+  el.className = 'status-msg' + (isInfo ? ' info' : '');
+}
+
+function render() {
+  const today = localDateStr(new Date());
+  const todayBtn = document.getElementById('todayBtn');
+  if (currentDate === today) {
+    todayBtn.textContent = 'Oggi';
+  } else {
+    const d = parseLocalDate(currentDate);
+    const fmt = d.toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+    todayBtn.textContent = fmt.charAt(0).toUpperCase() + fmt.slice(1);
+  }
+
+  const list = log[currentDate] || [];
+  const t = calcTarget(cfg);
+  const kcal = list.reduce((s, e) => s + e.kcal, 0);
+  const rem = t.t - Math.round(kcal);
+  const over = rem < 0;
+
+  document.getElementById('remNum').textContent = fmtNum(Math.abs(rem));
+  document.getElementById('remSub').textContent = over ? 'kcal oltre l’obiettivo' : 'kcal rimaste';
+  document.getElementById('targetMeta').textContent =
+    `Obiettivo ${fmtNum(t.t)} kcal · mantenimento ${fmtNum(t.tdee)}` + (t.clamped ? ' · limitato al minimo' : '');
+
+  const circumference = 2 * Math.PI * 92;
+  const progress = t.t > 0 ? Math.min(kcal / t.t, 1) : 0;
+  const arc = document.getElementById('ringArc');
+  arc.style.strokeDashoffset = circumference * (1 - progress);
+  arc.style.stroke = over ? '#D9A35F' : '#7FB7A4';
+
+  document.getElementById('mP').textContent = `${fmtNum(list.reduce((s, e) => s + e.p, 0))} g`;
+  document.getElementById('mC').textContent = `${fmtNum(list.reduce((s, e) => s + e.c, 0))} g`;
+  document.getElementById('mF').textContent = `${fmtNum(list.reduce((s, e) => s + e.f, 0))} g`;
+
+  // Lista pasti
+  const listEl = document.getElementById('entryList');
+  listEl.innerHTML = '';
+  if (list.length === 0) {
+    listEl.innerHTML = '<div class="empty-state">Ancora niente per questa giornata.<br>Descrivi cosa hai mangiato qui sopra oppure premi <b>+</b>.</div>';
+  } else {
+    list.forEach(e => {
+      const row = document.createElement('div');
+      row.className = 'entry-item';
+      row.innerHTML = `
+        <div class="entry-info">
+          <div class="entry-name">${escapeHtml(e.name)}</div>
+          <div class="entry-macros">P ${fmtNum(e.p)} · C ${fmtNum(e.c)} · G ${fmtNum(e.f)}</div>
+        </div>
+        <div class="entry-kcal">${fmtNum(e.kcal)} kcal</div>
+        <button class="ghost" type="button">Elimina</button>
+      `;
+      row.querySelector('.entry-info').onclick = () => openEntryDialog(e);
+      row.querySelector('button').onclick = () => {
+        log[currentDate] = (log[currentDate] || []).filter(item => item.id !== e.id);
+        if (log[currentDate].length === 0) delete log[currentDate];
+        deletedIds.add(e.id);
+        saveState();
+        render();
+        syncGist();
+      };
+      listEl.appendChild(row);
+    });
+  }
+
+  // Grafico 7 giorni
+  const barsEl = document.getElementById('bars7d');
+  barsEl.innerHTML = '';
+  let sum7 = 0;
+  let daysWithData = 0;
+  for (let i = 6; i >= 0; i--) {
+    const dStr = shiftDate(today, -i);
+    const dKcal = (log[dStr] || []).reduce((s, e) => s + e.kcal, 0);
+    if (dKcal > 0) { sum7 += dKcal; daysWithData++; }
+    const pct = t.t > 0 ? Math.min((dKcal / t.t) * 100, 100) : 0;
+    const dObj = parseLocalDate(dStr);
+    const dayShort = dObj.toLocaleDateString('it-IT', { weekday: 'narrow' }).toUpperCase();
+    const col = document.createElement('div');
+    col.className = 'bar-col' + (dStr === currentDate ? ' active' : '');
+    col.title = `${dStr}: ${fmtNum(dKcal)} kcal`;
+    col.innerHTML = `
+      <div class="bar-track">
+        <div class="bar-fill ${dKcal > t.t ? 'over' : ''}" style="height:${pct}%"></div>
+      </div>
+      <div class="bar-day">${dayShort}</div>
+    `;
+    col.onclick = () => { currentDate = dStr; render(); };
+    barsEl.appendChild(col);
+  }
+  document.getElementById('avg7d').textContent = `Media: ${fmtNum(daysWithData ? sum7 / daysWithData : 0)} kcal`;
+}
+
+function escapeHtml(str) {
+  return str.replace(/[&<>"']/g, m => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[m]));
+}
+
+function buildSyncPayload() {
+  const cleanLog = {};
+  Object.entries(log).forEach(([k, v]) => {
+    if (v && v.length > 0) cleanLog[k] = v;
+  });
+  return JSON.stringify({
+    version: 1,
+    updatedAt: Date.now(),
+    profileUpdatedAt: cfg.profileUpdatedAt || 0,
+    profile: {
+      male: cfg.male,
+      age: cfg.age,
+      h: cfg.h,
+      w: cfg.w,
+      act: cfg.act,
+      def: cfg.def
+    },
+    log: cleanLog,
+    deletedIds: [...deletedIds].slice(-500)
+  }, null, 2);
+}
+
+async function syncGist(manual = false) {
+  const token = (cfg.ghToken || '').trim();
+  if (!token) {
+    setSyncStatus('', 'Sync non configurato');
+    return;
+  }
+  if (isSyncing) return;
+  isSyncing = true;
+  setSyncStatus('warn', 'Sincronizzazione...');
+
+  const headers = {
+    'Authorization': `Bearer ${token}`,
+    'Accept': 'application/vnd.github+json',
+    'Content-Type': 'application/json'
+  };
+
+  try {
+    let gistId = (cfg.gistId || '').trim();
+    let remoteContent = null;
+
+    if (gistId) {
+      const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        remoteContent = data.files?.[SYNC_FILENAME]?.content || null;
+      } else if (res.status === 404) {
+        gistId = '';
+      } else {
+        throw new Error(`Errore Gist (${res.status})`);
+      }
+    }
+
+    if (!gistId) {
+      const listRes = await fetch('https://api.github.com/gists?per_page=50', { headers });
+      if (!listRes.ok) throw new Error(`Token GitHub non valido (${listRes.status})`);
+      const gists = await listRes.json();
+      const found = gists.find(g => g.files && g.files[SYNC_FILENAME]);
+      if (found) {
+        gistId = found.id;
+        const gRes = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+        if (gRes.ok) {
+          const gData = await gRes.json();
+          remoteContent = gData.files?.[SYNC_FILENAME]?.content || null;
+        }
+      }
+    }
+
+    if (!gistId) {
+      const createRes = await fetch('https://api.github.com/gists', {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          description: 'CalorAI Sync Data',
+          public: false,
+          files: { [SYNC_FILENAME]: { content: buildSyncPayload() } }
+        })
+      });
+      if (!createRes.ok) throw new Error(`Creazione Gist fallita (${createRes.status})`);
+      const created = await createRes.json();
+      cfg.gistId = created.id;
+      saveState();
+      setSyncStatus('ok', 'Gist creato & sincronizzato');
+      isSyncing = false;
+      return;
+    }
+
+    cfg.gistId = gistId;
+    if (remoteContent) {
+      const rJson = JSON.parse(remoteContent);
+      (rJson.deletedIds || []).forEach(id => deletedIds.add(id));
+
+      if (rJson.profile && (rJson.profileUpdatedAt || 0) > (cfg.profileUpdatedAt || 0)) {
+        cfg = {
+          ...cfg,
+          ...rJson.profile,
+          profileUpdatedAt: rJson.profileUpdatedAt
+        };
+      }
+
+      const rLog = rJson.log || {};
+      const allDays = new Set([...Object.keys(log), ...Object.keys(rLog)]);
+      const merged = {};
+      allDays.forEach(day => {
+        const byId = new Map();
+        (rLog[day] || []).forEach(e => { if (!deletedIds.has(e.id)) byId.set(e.id, e); });
+        (log[day] || []).forEach(e => { if (!deletedIds.has(e.id)) byId.set(e.id, e); });
+        if (byId.size > 0) merged[day] = Array.from(byId.values());
+      });
+      log = merged;
+    }
+
+    saveState();
+    render();
+
+    const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+      method: 'PATCH',
+      headers,
+      body: JSON.stringify({
+        files: { [SYNC_FILENAME]: { content: buildSyncPayload() } }
+      })
+    });
+    if (!patchRes.ok) throw new Error(`Aggiornamento Gist fallito (${patchRes.status})`);
+
+    const nowTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    setSyncStatus('ok', `Sincronizzato alle ${nowTime}`);
+    if (manual) setMsg('Sincronizzazione completata!', true);
+  } catch (err) {
+    setSyncStatus('warn', err.message || 'Errore sync');
+    if (manual) setMsg(`Sync: ${err.message}`, false);
+  } finally {
+    isSyncing = false;
+  }
+}
+
+async function estimateMeal(text) {
+  if (!cfg.key.trim()) throw new Error('Inserisci il Token API IA nelle Impostazioni.');
+  let endpoint = cfg.url.trim().replace(/\/+$/, '');
+  if (!endpoint.endsWith('/chat/completions')) endpoint += '/chat/completions';
+
+  const makeReq = async (useJsonFormat) => {
+    const body = {
+      model: cfg.model.trim(),
+      temperature: 0.2,
+      messages: [
+        { role: 'system', content: PROMPT },
+        { role: 'user', content: text }
+      ]
+    };
+    if (useJsonFormat) body.response_format = { type: 'json_object' };
+    return fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${cfg.key.trim()}`
+      },
+      body: JSON.stringify(body)
+    });
+  };
+
+  let res = await makeReq(true);
+  if (res.status === 400) {
+    const errTxt = await res.text();
+    if (errTxt.toLowerCase().includes('response_format')) {
+      res = await makeReq(false);
+    } else {
+      throw new Error(`Errore API (400): ${errTxt.slice(0, 120)}`);
+    }
+  }
+  if (!res.ok) {
+    const errTxt = await res.text();
+    throw new Error(`Errore API (${res.status}): ${errTxt.slice(0, 120)}`);
+  }
+
+  const data = await res.json();
+  const raw = data.choices?.[0]?.message?.content || '';
+  const start = raw.indexOf('{');
+  const end = raw.lastIndexOf('}');
+  if (start === -1 || end <= start) throw new Error('Risposta IA non valida. Riprova.');
+
+  const parsed = JSON.parse(raw.slice(start, end + 1));
+  const items = Array.isArray(parsed.items) ? parsed.items : (parsed.kcal !== undefined ? [parsed] : []);
+  if (items.length === 0) throw new Error('Nessun alimento riconosciuto. Riprova.');
+
+  return items.map((o, i) => ({
+    id: nextId(i),
+    name: String(o.name || 'Alimento').trim().slice(0, 80) || 'Alimento',
+    kcal: Math.max(0, Number(o.kcal) || 0),
+    p: Math.max(0, Number(o.p) || 0),
+    c: Math.max(0, Number(o.c) || 0),
+    f: Math.max(0, Number(o.f) || 0)
+  }));
+}
+
+// Eventi UI
+document.getElementById('prevDay').onclick = () => { currentDate = shiftDate(currentDate, -1); setMsg(''); render(); };
+document.getElementById('nextDay').onclick = () => { currentDate = shiftDate(currentDate, 1); setMsg(''); render(); };
+document.getElementById('todayBtn').onclick = () => { currentDate = localDateStr(new Date()); setMsg(''); render(); };
+document.getElementById('btnSync').onclick = () => syncGist(true);
+
+document.getElementById('foodForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const input = document.getElementById('foodInput');
+  const btn = document.getElementById('btnEstimate');
+  const query = input.value.trim();
+  if (!query) return;
+  btn.disabled = true;
+  setMsg('Sto stimando con l’IA…', true);
+  try {
+    const items = await estimateMeal(query);
+    log[currentDate] = [...(log[currentDate] || []), ...items];
+    saveState();
+    input.value = '';
+    setMsg('');
+    render();
+    syncGist();
+  } catch (err) {
+    setMsg(err.message || 'Errore di connessione.');
+  } finally {
+    btn.disabled = false;
+  }
+};
+
+const settingsDlg = document.getElementById('settingsDlg');
+document.getElementById('btnSettings').onclick = () => {
+  document.getElementById('cfgGhToken').value = cfg.ghToken || '';
+  document.getElementById('cfgGistId').value = cfg.gistId || '';
+  document.getElementById('cfgAiKey').value = cfg.key || '';
+  document.getElementById('cfgModel').value = cfg.model;
+  document.getElementById('cfgUrl').value = cfg.url;
+  document.getElementById('cfgMale').value = String(cfg.male);
+  document.getElementById('cfgAge').value = cfg.age;
+  document.getElementById('cfgH').value = cfg.h;
+  document.getElementById('cfgW').value = cfg.w;
+  document.getElementById('cfgAct').value = String(cfg.act);
+  document.getElementById('cfgDef').value = cfg.def;
+  settingsDlg.showModal();
+};
+document.getElementById('closeSettings').onclick = () => settingsDlg.close();
+
+document.getElementById('settingsForm').onsubmit = (e) => {
+  e.preventDefault();
+  cfg = {
+    ...cfg,
+    ghToken: document.getElementById('cfgGhToken').value.trim(),
+    gistId: document.getElementById('cfgGistId').value.trim(),
+    key: document.getElementById('cfgAiKey').value.trim(),
+    model: document.getElementById('cfgModel').value.trim() || DEFAULT_CFG.model,
+    url: document.getElementById('cfgUrl').value.trim() || DEFAULT_CFG.url,
+    male: document.getElementById('cfgMale').value === 'true',
+    age: Math.min(120, Math.max(10, Number(document.getElementById('cfgAge').value) || 30)),
+    h: Math.min(250, Math.max(100, Number(document.getElementById('cfgH').value) || 170)),
+    w: Math.min(350, Math.max(30, Number(document.getElementById('cfgW').value) || 70)),
+    act: Number(document.getElementById('cfgAct').value) || 1.375,
+    def: Math.min(2500, Math.max(0, Number(document.getElementById('cfgDef').value) || 500)),
+    profileUpdatedAt: Date.now()
+  };
+  saveState();
+  settingsDlg.close();
+  render();
+  syncGist(true);
+};
+
+const entryDlg = document.getElementById('entryDlg');
+function openEntryDialog(item = null) {
+  document.getElementById('entryDlgTitle').textContent = item ? 'Modifica alimento' : 'Aggiungi alimento';
+  document.getElementById('entryId').value = item ? item.id : '';
+  document.getElementById('entryName').value = item ? item.name : '';
+  document.getElementById('entryKcal').value = item ? item.kcal : '';
+  document.getElementById('entryP').value = item ? item.p : '0';
+  document.getElementById('entryC').value = item ? item.c : '0';
+  document.getElementById('entryF').value = item ? item.f : '0';
+  entryDlg.showModal();
+}
+document.getElementById('btnManual').onclick = () => openEntryDialog(null);
+document.getElementById('closeEntry').onclick = () => entryDlg.close();
+
+document.getElementById('entryForm').onsubmit = (e) => {
+  e.preventDefault();
+  const idRaw = document.getElementById('entryId').value;
+  const entry = {
+    id: idRaw ? Number(idRaw) : nextId(),
+    name: document.getElementById('entryName').value.trim().slice(0, 80) || 'Alimento',
+    kcal: Math.max(0, Number(document.getElementById('entryKcal').value) || 0),
+    p: Math.max(0, Number(document.getElementById('entryP').value) || 0),
+    c: Math.max(0, Number(document.getElementById('entryC').value) || 0),
+    f: Math.max(0, Number(document.getElementById('entryF').value) || 0)
+  };
+  const list = log[currentDate] || [];
+  if (idRaw) {
+    log[currentDate] = list.map(item => item.id === entry.id ? entry : item);
+  } else {
+    log[currentDate] = [...list, entry];
+  }
+  saveState();
+  entryDlg.close();
+  render();
+  syncGist();
+};
+
+render();
+if (cfg.ghToken) syncGist();
+</script>
+</body>
+</html>

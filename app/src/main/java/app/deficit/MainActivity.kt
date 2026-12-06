@@ -27,7 +27,9 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -64,21 +66,28 @@ val ACTS = listOf(
 )
 
 const val PROMPT = """Sei un nutrizionista. Stima calorie e macronutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi e un elemento per ogni alimento."""
+const val SYNC_FILENAME = "calorai_sync.json"
 
 data class Cfg(
     val key: String = "",
     val model: String = "llama-3.3-70b-versatile",
-    val url: String = "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)",
+    val url: String = "https://api.groq.com/openai/v1/chat/completions",
     val male: Boolean = false,
     val age: Int = 30,
     val h: Int = 170,
     val w: Double = 70.0,
     val act: Double = 1.375,
-    val def: Int = 500
+    val def: Int = 500,
+    val ghToken: String = "",
+    val gistId: String = "",
+    val profileUpdatedAt: Long = 0L
 )
 
 data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double)
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
+data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val deletedIds: Set<Long>, val statusText: String)
+
+fun nextId(offset: Int = 0): Long = System.currentTimeMillis() * 1000L + (offset % 1000)
 
 fun target(c: Cfg): Target {
     val bmr = 10 * c.w + 6.25 * c.h - 5 * c.age + if (c.male) 5 else -161
@@ -95,21 +104,35 @@ fun fmtEdit(d: Double) = if (d % 1.0 == 0.0) d.roundToLong().toString() else Str
 fun loadCfg(sp: SharedPreferences): Cfg {
     val d = Cfg()
     return Cfg(
-        sp.getString("key", d.key) ?: d.key,
-        sp.getString("model", d.model) ?: d.model,
-        sp.getString("url", d.url) ?: d.url,
-        sp.getBoolean("male", d.male),
-        sp.getInt("age", d.age),
-        sp.getInt("h", d.h),
-        sp.getFloat("w", d.w.toFloat()).toDouble(),
-        sp.getFloat("act", d.act.toFloat()).toDouble(),
-        sp.getInt("def", d.def)
+        key = sp.getString("key", d.key) ?: d.key,
+        model = sp.getString("model", d.model) ?: d.model,
+        url = sp.getString("url", d.url) ?: d.url,
+        male = sp.getBoolean("male", d.male),
+        age = sp.getInt("age", d.age),
+        h = sp.getInt("h", d.h),
+        w = sp.getFloat("w", d.w.toFloat()).toDouble(),
+        act = sp.getFloat("act", d.act.toFloat()).toDouble(),
+        def = sp.getInt("def", d.def),
+        ghToken = sp.getString("ghToken", d.ghToken) ?: d.ghToken,
+        gistId = sp.getString("gistId", d.gistId) ?: d.gistId,
+        profileUpdatedAt = sp.getLong("profileUpdatedAt", d.profileUpdatedAt)
     )
 }
 
 fun saveCfg(sp: SharedPreferences, c: Cfg) = sp.edit()
-    .putString("key", c.key).putString("model", c.model).putString("url", c.url).putBoolean("male", c.male)
-    .putInt("age", c.age).putInt("h", c.h).putFloat("w", c.w.toFloat()).putFloat("act", c.act.toFloat()).putInt("def", c.def).apply()
+    .putString("key", c.key)
+    .putString("model", c.model)
+    .putString("url", c.url)
+    .putBoolean("male", c.male)
+    .putInt("age", c.age)
+    .putInt("h", c.h)
+    .putFloat("w", c.w.toFloat())
+    .putFloat("act", c.act.toFloat())
+    .putInt("def", c.def)
+    .putString("ghToken", c.ghToken)
+    .putString("gistId", c.gistId)
+    .putLong("profileUpdatedAt", c.profileUpdatedAt)
+    .apply()
 
 fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
     val o = JSONObject(sp.getString("log", "{}") ?: "{}")
@@ -134,17 +157,45 @@ fun saveLog(sp: SharedPreferences, m: Map<String, List<Entry>>) {
     sp.edit().putString("log", o.toString()).apply()
 }
 
-private fun postCompletion(endpoint: String, key: String, body: JSONObject): Pair<Int, String> {
-    val con = (URL(endpoint).openConnection() as HttpURLConnection).apply {
-        requestMethod = "POST"
+fun loadDeleted(sp: SharedPreferences): Set<Long> = runCatching {
+    val a = JSONArray(sp.getString("deletedIds", "[]") ?: "[]")
+    (0 until a.length()).map { a.getLong(it) }.toSet()
+}.getOrDefault(emptySet())
+
+fun saveDeleted(sp: SharedPreferences, ids: Set<Long>) {
+    val trimmed = ids.toList().takeLast(500)
+    sp.edit().putString("deletedIds", JSONArray(trimmed).toString()).apply()
+}
+
+private fun httpRequest(
+    urlStr: String,
+    method: String,
+    token: String,
+    body: String? = null,
+    isGitHub: Boolean = false
+): Pair<Int, String> {
+    val actualMethod = if (method == "PATCH") "POST" else method
+    val con = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+        requestMethod = actualMethod
         connectTimeout = 15000
         readTimeout = 60000
-        doOutput = true
-        setRequestProperty("Content-Type", "application/json")
-        setRequestProperty("Authorization", "Bearer $key")
+        setRequestProperty("Authorization", "Bearer $token")
+        if (isGitHub) {
+            setRequestProperty("Accept", "application/vnd.github+json")
+            setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+        }
+        if (method == "PATCH") {
+            setRequestProperty("X-HTTP-Method-Override", "PATCH")
+        }
+        if (body != null) {
+            doOutput = true
+            setRequestProperty("Content-Type", "application/json; charset=utf-8")
+        }
     }
     return try {
-        con.outputStream.use { it.write(body.toString().toByteArray(Charsets.UTF_8)) }
+        if (body != null) {
+            con.outputStream.use { it.write(body.toByteArray(Charsets.UTF_8)) }
+        }
         val code = con.responseCode
         val stream = if (code in 200..299) con.inputStream else con.errorStream
         val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
@@ -154,8 +205,162 @@ private fun postCompletion(endpoint: String, key: String, body: JSONObject): Pai
     }
 }
 
+private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, deletedIds: Set<Long>): String {
+    val root = JSONObject()
+        .put("version", 1)
+        .put("updatedAt", System.currentTimeMillis())
+        .put("profileUpdatedAt", cfg.profileUpdatedAt)
+        .put(
+            "profile",
+            JSONObject()
+                .put("male", cfg.male)
+                .put("age", cfg.age)
+                .put("h", cfg.h)
+                .put("w", cfg.w)
+                .put("act", cfg.act)
+                .put("def", cfg.def)
+        )
+    val logObj = JSONObject()
+    log.forEach { (k, list) ->
+        if (list.isNotEmpty()) {
+            logObj.put(k, JSONArray(list.map { e ->
+                JSONObject()
+                    .put("id", e.id)
+                    .put("name", e.name)
+                    .put("kcal", e.kcal)
+                    .put("p", e.p)
+                    .put("c", e.c)
+                    .put("f", e.f)
+            }))
+        }
+    }
+    root.put("log", logObj)
+    root.put("deletedIds", JSONArray(deletedIds.toList().takeLast(500)))
+    return root.toString(2)
+}
+
+suspend fun syncWithGist(
+    cfg: Cfg,
+    localLog: Map<String, List<Entry>>,
+    localDeleted: Set<Long>
+): SyncResult = withContext(Dispatchers.IO) {
+    val token = cfg.ghToken.trim()
+    if (token.isBlank()) error("Token GitHub mancante")
+
+    var activeGistId = cfg.gistId.trim()
+    var remoteContent: String? = null
+
+    if (activeGistId.isNotEmpty()) {
+        val (code, txt) = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
+        if (code == 200) {
+            val files = JSONObject(txt).optJSONObject("files")
+            remoteContent = files?.optJSONObject(SYNC_FILENAME)?.optString("content")
+        } else if (code == 404) {
+            activeGistId = ""
+        } else {
+            error("Errore Gist ($code)")
+        }
+    }
+
+    if (activeGistId.isEmpty()) {
+        val (listCode, listTxt) = httpRequest("https://api.github.com/gists?per_page=50", "GET", token, isGitHub = true)
+        if (listCode !in 200..299) error("Token GitHub non valido ($listCode)")
+        val arr = JSONArray(listTxt)
+        for (i in 0 until arr.length()) {
+            val g = arr.getJSONObject(i)
+            val files = g.optJSONObject("files")
+            if (files != null && files.has(SYNC_FILENAME)) {
+                activeGistId = g.getString("id")
+                val (gCode, gTxt) = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
+                if (gCode == 200) {
+                    remoteContent = JSONObject(gTxt).optJSONObject("files")?.optJSONObject(SYNC_FILENAME)?.optString("content")
+                }
+                break
+            }
+        }
+    }
+
+    if (activeGistId.isEmpty()) {
+        val payload = buildSyncPayload(cfg, localLog, localDeleted)
+        val createBody = JSONObject()
+            .put("description", "CalorAI Sync Data")
+            .put("public", false)
+            .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", payload)))
+        val (createCode, createTxt) = httpRequest("https://api.github.com/gists", "POST", token, createBody.toString(), isGitHub = true)
+        if (createCode !in 200..299) error("Creazione Gist fallita ($createCode)")
+        val newId = JSONObject(createTxt).getString("id")
+        return@withContext SyncResult(
+            cfg = cfg.copy(gistId = newId),
+            log = localLog,
+            deletedIds = localDeleted,
+            statusText = "Gist privato creato e sincronizzato"
+        )
+    }
+
+    var mergedCfg = cfg.copy(gistId = activeGistId)
+    val mergedDeleted = localDeleted.toMutableSet()
+    val remoteLog = mutableMapOf<String, List<Entry>>()
+
+    if (!remoteContent.isNullOrBlank()) {
+        runCatching {
+            val rJson = JSONObject(remoteContent)
+            val rDel = rJson.optJSONArray("deletedIds")
+            if (rDel != null) {
+                for (i in 0 until rDel.length()) mergedDeleted.add(rDel.getLong(i))
+            }
+            val rProfTs = rJson.optLong("profileUpdatedAt", 0L)
+            val rProf = rJson.optJSONObject("profile")
+            if (rProf != null && rProfTs > mergedCfg.profileUpdatedAt) {
+                mergedCfg = mergedCfg.copy(
+                    male = rProf.optBoolean("male", mergedCfg.male),
+                    age = rProf.optInt("age", mergedCfg.age),
+                    h = rProf.optInt("h", mergedCfg.h),
+                    w = rProf.optDouble("w", mergedCfg.w),
+                    act = rProf.optDouble("act", mergedCfg.act),
+                    def = rProf.optInt("def", mergedCfg.def),
+                    profileUpdatedAt = rProfTs
+                )
+            }
+            val rLogObj = rJson.optJSONObject("log")
+            if (rLogObj != null) {
+                rLogObj.keys().forEach { dayKey ->
+                    val arr = rLogObj.getJSONArray(dayKey)
+                    remoteLog[dayKey] = List(arr.length()) { i ->
+                        val e = arr.getJSONObject(i)
+                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"))
+                    }
+                }
+            }
+        }
+    }
+
+    val allDays = localLog.keys + remoteLog.keys
+    val mergedLog = mutableMapOf<String, List<Entry>>()
+    allDays.forEach { dayKey ->
+        val byId = LinkedHashMap<Long, Entry>()
+        remoteLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
+        localLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
+        if (byId.isNotEmpty()) {
+            mergedLog[dayKey] = byId.values.toList()
+        }
+    }
+
+    val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedDeleted)
+    val patchBody = JSONObject()
+        .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", finalPayload)))
+    val (patchCode, _) = httpRequest("https://api.github.com/gists/$activeGistId", "PATCH", token, patchBody.toString(), isGitHub = true)
+    if (patchCode !in 200..299) error("Aggiornamento Gist fallito ($patchCode)")
+
+    SyncResult(
+        cfg = mergedCfg,
+        log = mergedLog,
+        deletedIds = mergedDeleted.toList().takeLast(500).toSet(),
+        statusText = "Sincronizzato con GitHub Gist"
+    )
+}
+
 suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatchers.IO) {
-    if (cfg.key.isBlank()) error("Inserisci il token nelle impostazioni.")
+    if (cfg.key.isBlank()) error("Inserisci il token IA nelle impostazioni.")
     if (cfg.model.isBlank()) error("Inserisci il modello nelle impostazioni.")
     if (cfg.url.isBlank()) error("Inserisci l'endpoint nelle impostazioni.")
 
@@ -172,9 +377,9 @@ suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatch
         .apply { if (useJsonFormat) put("response_format", JSONObject().put("type", "json_object")) }
         .put("messages", messages)
 
-    var (code, txt) = postCompletion(endpoint, cfg.key.trim(), buildBody(true))
+    var (code, txt) = httpRequest(endpoint, "POST", cfg.key.trim(), buildBody(true).toString())
     if (code == 400 && txt.contains("response_format", ignoreCase = true)) {
-        val retry = postCompletion(endpoint, cfg.key.trim(), buildBody(false))
+        val retry = httpRequest(endpoint, "POST", cfg.key.trim(), buildBody(false).toString())
         code = retry.first
         txt = retry.second
     }
@@ -207,7 +412,7 @@ suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatch
     List(items.length()) { i ->
         val o = items.getJSONObject(i)
         Entry(
-            id = System.nanoTime() + i,
+            id = nextId(i),
             name = o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80),
             kcal = max(0.0, o.optDouble("kcal", 0.0)),
             p = max(0.0, o.optDouble("p", 0.0)),
@@ -240,15 +445,45 @@ class MainActivity : ComponentActivity() {
 fun App(sp: SharedPreferences) {
     var cfg by remember { mutableStateOf(loadCfg(sp)) }
     var log by remember { mutableStateOf(loadLog(sp)) }
+    var deletedIds by remember { mutableStateOf(loadDeleted(sp)) }
     var day by remember { mutableStateOf(LocalDate.now()) }
     var q by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
     var busy by remember { mutableStateOf(false) }
+    var syncing by remember { mutableStateOf(false) }
     var dlg by remember { mutableStateOf(!sp.contains("model")) }
     var editEntry by remember { mutableStateOf<Entry?>(null) }
     var addManual by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
+
+    fun triggerSync(
+        currentCfg: Cfg = cfg,
+        currentLog: Map<String, List<Entry>> = log,
+        currentDeleted: Set<Long> = deletedIds,
+        showToastMsg: Boolean = false
+    ) {
+        if (currentCfg.ghToken.isBlank() || syncing) return
+        syncing = true
+        scope.launch {
+            try {
+                val res = syncWithGist(currentCfg, currentLog, currentDeleted)
+                cfg = res.cfg; saveCfg(sp, res.cfg)
+                log = res.log; saveLog(sp, res.log)
+                deletedIds = res.deletedIds; saveDeleted(sp, res.deletedIds)
+                if (showToastMsg) msg = res.statusText
+            } catch (e: Exception) {
+                if (showToastMsg) msg = "Sync: ${e.message ?: "errore di rete"}"
+            }
+            syncing = false
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (cfg.ghToken.isNotBlank()) {
+            triggerSync(showToastMsg = false)
+        }
+    }
 
     val k = day.toString()
     val list = log[k].orEmpty()
@@ -268,10 +503,12 @@ fun App(sp: SharedPreferences) {
         scope.launch {
             try {
                 val added = estimate(cfg, query)
-                log = log + (targetDayKey to (log[targetDayKey].orEmpty() + added))
-                saveLog(sp, log)
+                val updatedLog = log + (targetDayKey to (log[targetDayKey].orEmpty() + added))
+                log = updatedLog
+                saveLog(sp, updatedLog)
                 q = ""
                 msg = ""
+                triggerSync(currentLog = updatedLog)
             } catch (e: Exception) {
                 msg = e.message ?: "Connessione non riuscita."
             }
@@ -296,6 +533,15 @@ fun App(sp: SharedPreferences) {
                 Text(label, color = Tx, fontSize = 17.sp)
             }
             TextButton({ day = day.plusDays(1); if (!busy) msg = "" }) { Text("›", fontSize = 22.sp) }
+            if (cfg.ghToken.isNotBlank()) {
+                TextButton(
+                    enabled = !syncing,
+                    onClick = { triggerSync(showToastMsg = true) },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) {
+                    Text(if (syncing) "…" else "↻", fontSize = 18.sp, color = Ac)
+                }
+            }
             TextButton({ dlg = true }) { Text("Impostazioni") }
         }
 
@@ -357,7 +603,7 @@ fun App(sp: SharedPreferences) {
         if (msg.isNotEmpty()) {
             Text(
                 msg,
-                color = if (busy) Mt else Wa,
+                color = if (busy || msg.startsWith("Gist") || msg.startsWith("Sincronizzato")) Ac else Wa,
                 fontSize = 13.sp,
                 modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
             )
@@ -389,8 +635,11 @@ fun App(sp: SharedPreferences) {
                     }
                     Text("${n(e.kcal)} kcal", fontWeight = FontWeight.SemiBold)
                     TextButton({
-                        log = log + (k to list.filter { it.id != e.id })
-                        saveLog(sp, log)
+                        val updatedLog = log + (k to list.filter { it.id != e.id })
+                        val updatedDel = deletedIds + e.id
+                        log = updatedLog; saveLog(sp, updatedLog)
+                        deletedIds = updatedDel; saveDeleted(sp, updatedDel)
+                        triggerSync(currentLog = updatedLog, currentDeleted = updatedDel)
                     }) { Text("Elimina", color = Mt) }
                 }
                 HorizontalDivider(color = Ln)
@@ -399,16 +648,30 @@ fun App(sp: SharedPreferences) {
     }
 
     if (dlg) {
-        SettingsDialog(cfg, { cfg = it; saveCfg(sp, it); dlg = false }, { dlg = false })
+        SettingsDialog(
+            c = cfg,
+            onSave = { newCfg ->
+                val withTs = newCfg.copy(profileUpdatedAt = System.currentTimeMillis())
+                cfg = withTs
+                saveCfg(sp, withTs)
+                dlg = false
+                if (withTs.ghToken.isNotBlank()) {
+                    triggerSync(currentCfg = withTs, showToastMsg = true)
+                }
+            },
+            onClose = { dlg = false }
+        )
     }
 
     editEntry?.let { targetEntry ->
         EntryDialog(
             initial = targetEntry,
             onSave = { updated ->
-                log = log + (k to list.map { if (it.id == updated.id) updated else it })
-                saveLog(sp, log)
+                val updatedLog = log + (k to list.map { if (it.id == updated.id) updated else it })
+                log = updatedLog
+                saveLog(sp, updatedLog)
                 editEntry = null
+                triggerSync(currentLog = updatedLog)
             },
             onClose = { editEntry = null }
         )
@@ -418,9 +681,11 @@ fun App(sp: SharedPreferences) {
         EntryDialog(
             initial = null,
             onSave = { created ->
-                log = log + (k to (list + created))
-                saveLog(sp, log)
+                val updatedLog = log + (k to (list + created))
+                log = updatedLog
+                saveLog(sp, updatedLog)
                 addManual = false
+                triggerSync(currentLog = updatedLog)
             },
             onClose = { addManual = false }
         )
@@ -480,7 +745,7 @@ fun EntryDialog(initial: Entry?, onSave: (Entry) -> Unit, onClose: () -> Unit) {
             TextButton({
                 onSave(
                     Entry(
-                        id = initial?.id ?: System.nanoTime(),
+                        id = initial?.id ?: nextId(),
                         name = name.trim().ifBlank { "Alimento" }.take(80),
                         kcal = max(0.0, kcal.replace(',', '.').toDoubleOrNull() ?: 0.0),
                         p = max(0.0, p.replace(',', '.').toDoubleOrNull() ?: 0.0),
@@ -506,14 +771,19 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
     var w by remember { mutableStateOf(fmtEdit(c.w)) }
     var act by remember { mutableStateOf(c.act) }
     var def by remember { mutableStateOf(c.def.toString()) }
+    var ghToken by remember { mutableStateOf(c.ghToken) }
+    var showGh by remember { mutableStateOf(false) }
+    var gistId by remember { mutableStateOf(c.gistId) }
+    val clipboard = LocalClipboardManager.current
 
     AlertDialog(
         onDismissRequest = onClose,
-        title = { Text("Impostazioni") },
+        title = { Text("Impostazioni CalorAI") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("Intelligenza Artificiale", color = Ac, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Field(
-                    l = "Token API",
+                    l = "Token API IA",
                     v = key,
                     on = { key = it },
                     pw = !showKey,
@@ -525,6 +795,35 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                 )
                 Field("Modello", model, { model = it })
                 Field("Endpoint (compatibile OpenAI)", url, { url = it })
+
+                HorizontalDivider(color = Ln, modifier = Modifier.padding(vertical = 4.dp))
+                Text("Sync Web (GitHub Gist privato)", color = Ac, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Field(
+                    l = "Token GitHub (permesso gist)",
+                    v = ghToken,
+                    on = { ghToken = it },
+                    pw = !showGh,
+                    trailing = {
+                        TextButton({ showGh = !showGh }) {
+                            Text(if (showGh) "Nascondi" else "Mostra", fontSize = 12.sp)
+                        }
+                    }
+                )
+                Field(
+                    l = "Gist ID (opzionale, auto-rilevato)",
+                    v = gistId,
+                    on = { gistId = it },
+                    trailing = if (gistId.isNotBlank()) {
+                        {
+                            TextButton({ clipboard.setText(AnnotatedString(gistId.trim())) }) {
+                                Text("Copia", fontSize = 12.sp)
+                            }
+                        }
+                    } else null
+                )
+
+                HorizontalDivider(color = Ln, modifier = Modifier.padding(vertical = 4.dp))
+                Text("Profilo & Fabbisogno", color = Ac, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     FilterChip(!male, { male = false }, { Text("Donna") })
                     FilterChip(male, { male = true }, { Text("Uomo") })
@@ -545,7 +844,7 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                 }
                 Field("Deficit giornaliero (kcal)", def, { def = it }, num = true, ime = ImeAction.Done)
                 Text(
-                    "Obiettivo minimo: 1.200 kcal (donna) o 1.500 kcal (uomo). Per deficit prolungati o condizioni mediche parlane con un medico o un dietista.",
+                    "Obiettivo minimo: 1.200 kcal (donna) o 1.500 kcal (uomo). Le stime IA sono approssimative.",
                     color = Mt,
                     fontSize = 12.sp
                 )
@@ -557,13 +856,16 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                     Cfg(
                         key = key.trim(),
                         model = model.trim().ifBlank { "llama-3.3-70b-versatile" },
-                        url = url.trim().ifBlank { "[https://api.groq.com/openai/v1/chat/completions](https://api.groq.com/openai/v1/chat/completions)" },
+                        url = url.trim().ifBlank { "https://api.groq.com/openai/v1/chat/completions" },
                         male = male,
                         age = (age.toIntOrNull() ?: c.age).coerceIn(10, 120),
                         h = (h.toIntOrNull() ?: c.h).coerceIn(100, 250),
                         w = (w.replace(',', '.').toDoubleOrNull() ?: c.w).coerceIn(30.0, 350.0),
                         act = act,
-                        def = (def.toIntOrNull() ?: c.def).coerceIn(0, 2500)
+                        def = (def.toIntOrNull() ?: c.def).coerceIn(0, 2500),
+                        ghToken = ghToken.trim(),
+                        gistId = gistId.trim(),
+                        profileUpdatedAt = c.profileUpdatedAt
                     )
                 )
             }) { Text("Salva") }
