@@ -8,7 +8,6 @@ struct CalorAIApp: App {
     var body: some Scene {
         WindowGroup {
             ContentView()
-                .preferredColorScheme(.dark)
         }
     }
 }
@@ -22,6 +21,23 @@ struct IOSUpdateAlert: Identifiable {
 private struct GitHubRelease: Decodable {
     let tag_name: String
     let html_url: String
+}
+
+extension View {
+    @ViewBuilder
+    func liquidGlass(cornerRadius: CGFloat = 24) -> some View {
+        if #available(iOS 26.0, *) {
+            self.glassEffect(.regular, in: .rect(cornerRadius: cornerRadius))
+        } else {
+            self
+                .background(.ultraThinMaterial)
+                .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+                        .stroke(Color.primary.opacity(0.10), lineWidth: 0.8)
+                )
+        }
+    }
 }
 
 struct ContentView: View {
@@ -266,9 +282,7 @@ struct ContentView: View {
             }
         }
         .padding(16)
-        .background(AppTheme.sf)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.ln, lineWidth: 1))
+        .liquidGlass(cornerRadius: 24)
     }
 
     private func macroBox(label: String, value: Double) -> some View {
@@ -387,9 +401,7 @@ struct ContentView: View {
             }
         }
         .padding(16)
-        .background(AppTheme.sf)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.ln, lineWidth: 1))
+        .liquidGlass(cornerRadius: 24)
     }
 
     private var mealsCard: some View {
@@ -541,9 +553,7 @@ struct ContentView: View {
             }
         }
         .padding(16)
-        .background(AppTheme.sf)
-        .clipShape(RoundedRectangle(cornerRadius: 16))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(AppTheme.ln, lineWidth: 1))
+        .liquidGlass(cornerRadius: 24)
     }
 
     private func handleTextEstimate() async {

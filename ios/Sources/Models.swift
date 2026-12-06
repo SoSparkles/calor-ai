@@ -2,15 +2,15 @@ import Foundation
 import SwiftUI
 
 enum AppTheme {
-    static let bg = Color(hex: 0x14181A)
-    static let sf = Color(hex: 0x1D2326)
-    static let sf2 = Color(hex: 0x242B2F)
-    static let ln = Color(hex: 0x2B3338)
-    static let tx = Color(hex: 0xE6E9E4)
-    static let mt = Color(hex: 0x8D9A96)
-    static let ac = Color(hex: 0x7FB7A4)
-    static let acDark = Color(hex: 0x0F1A16)
-    static let wa = Color(hex: 0xD9A35F)
+    static let bg = Color(.systemBackground)
+    static let sf = Color(.secondarySystemGroupedBackground)
+    static let sf2 = Color(.tertiarySystemGroupedBackground)
+    static let ln = Color(.separator)
+    static let tx = Color.primary
+    static let mt = Color.secondary
+    static let ac = Color.accentColor
+    static let acDark = Color(.systemBackground)
+    static let wa = Color.orange
 }
 
 extension Color {

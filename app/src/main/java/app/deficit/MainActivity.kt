@@ -30,6 +30,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -540,17 +541,36 @@ class MainActivity : ComponentActivity() {
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        val isNight = (resources.configuration.uiMode and android.content.res.Configuration.UI_MODE_NIGHT_MASK) == android.content.res.Configuration.UI_MODE_NIGHT_YES
         enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT)
+            statusBarStyle = if (isNight) SystemBarStyle.dark(AndroidColor.TRANSPARENT) else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT),
+            navigationBarStyle = if (isNight) SystemBarStyle.dark(AndroidColor.TRANSPARENT) else SystemBarStyle.light(AndroidColor.TRANSPARENT, AndroidColor.TRANSPARENT)
         )
         super.onCreate(savedInstanceState)
         val sp = getSharedPreferences("cd", MODE_PRIVATE)
         setContent {
-            MaterialTheme(
-                colorScheme = darkColorScheme(
+            val darkTheme = isSystemInDarkTheme()
+            val colorScheme = when {
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
+                    if (darkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
+                }
+                darkTheme -> darkColorScheme(
                     primary = Ac, onPrimary = Color(0xFF0F1A16), background = Bg, onBackground = Tx,
                     surface = Sf, onSurface = Tx, surfaceVariant = Sf, onSurfaceVariant = Mt, outline = Ln
+                )
+                else -> lightColorScheme(
+                    primary = Ac, onPrimary = Color(0xFF0F1A16), background = Color(0xFFF7FAF8), onBackground = Color(0xFF171C1A),
+                    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF171C1A), surfaceVariant = Color(0xFFE8EFEB), onSurfaceVariant = Color(0xFF52605A), outline = Color(0xFFCDD7D2)
+                )
+            }
+            MaterialTheme(
+                colorScheme = colorScheme,
+                shapes = Shapes(
+                    extraSmall = RoundedCornerShape(12.dp),
+                    small = RoundedCornerShape(16.dp),
+                    medium = RoundedCornerShape(24.dp),
+                    large = RoundedCornerShape(32.dp),
+                    extraLarge = RoundedCornerShape(40.dp)
                 )
             ) { App(sp) }
         }
@@ -654,7 +674,7 @@ fun App(sp: SharedPreferences) {
     Column(
         Modifier
             .fillMaxSize()
-            .background(Bg)
+            .background(MaterialTheme.colorScheme.background)
             .systemBarsPadding()
             .padding(horizontal = 18.dp),
         horizontalAlignment = Alignment.CenterHorizontally
@@ -677,7 +697,11 @@ fun App(sp: SharedPreferences) {
                     Text(if (syncing) "…" else "↻", fontSize = 18.sp, color = Ac)
                 }
             }
-            TextButton({ dlg = true }) { Text("Impostazioni") }
+            FilledTonalButton(
+                onClick = { dlg = true },
+                shape = MaterialTheme.shapes.large,
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp)
+            ) { Text("Impostazioni") }
         }
 
         Box(Modifier.padding(top = 12.dp).size(220.dp), contentAlignment = Alignment.Center) {
@@ -685,7 +709,7 @@ fun App(sp: SharedPreferences) {
                 val w = 14.dp.toPx()
                 val s = Size(size.width - w, size.height - w)
                 val tl = Offset(w / 2, w / 2)
-                drawArc(Sf, 0f, 360f, false, tl, s, style = Stroke(w))
+                drawArc(MaterialTheme.colorScheme.surfaceVariant, 0f, 360f, false, tl, s, style = Stroke(w))
                 val progress = if (t.t > 0) min(kcal / t.t, 1.0).toFloat() else 0f
                 drawArc(if (over) Wa else Ac, -90f, 360f * progress, false, tl, s, style = Stroke(w, cap = StrokeCap.Round))
             }
@@ -705,7 +729,12 @@ fun App(sp: SharedPreferences) {
 
         Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             listOf("Proteine" to list.sumOf { it.p }, "Carboidrati" to list.sumOf { it.c }, "Grassi" to list.sumOf { it.f }).forEach { (l, v) ->
-                Surface(Modifier.weight(1f), color = Sf, shape = RoundedCornerShape(12.dp)) {
+                Surface(
+                    Modifier.weight(1f),
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = MaterialTheme.shapes.medium,
+                    tonalElevation = 2.dp
+                ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("${n(v)} g", fontWeight = FontWeight.SemiBold)
                         Text(l, color = Mt, fontSize = 12.sp)
@@ -727,10 +756,16 @@ fun App(sp: SharedPreferences) {
                 ime = ImeAction.Send,
                 onDone = { submitEstimate() }
             )
-            Button(enabled = !busy, onClick = { submitEstimate() }) { Text("Stima") }
+            Button(
+                enabled = !busy,
+                onClick = { submitEstimate() },
+                shape = MaterialTheme.shapes.large,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+            ) { Text("Stima") }
             OutlinedButton(
                 enabled = !busy,
                 onClick = { addManual = true },
+                shape = MaterialTheme.shapes.large,
                 contentPadding = PaddingValues(horizontal = 12.dp)
             ) { Text("+") }
         }
