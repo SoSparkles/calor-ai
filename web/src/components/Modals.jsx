@@ -22,6 +22,15 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
 
   function handleSubmit(e) {
     e.preventDefault();
+    const profile = {
+      male: Boolean(form.male),
+      age: Math.min(120, Math.max(10, Number(form.age) || 30)),
+      h: Math.min(250, Math.max(100, Number(form.h) || 170)),
+      w: Math.min(350, Math.max(30, Number(form.w) || 70)),
+      act: Number(form.act) || 1.375,
+      def: Math.min(2500, Math.max(0, Number(form.def) || 500))
+    };
+    const profileChanged = Object.keys(profile).some(key => profile[key] !== cfg[key]);
     onSave({
       ...form,
       ghToken: (form.ghToken || '').trim(),
@@ -30,13 +39,8 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
       model: (form.model || '').trim() || DEFAULT_CFG.model,
       visionModel: (form.visionModel || '').trim() || DEFAULT_CFG.visionModel,
       url: (form.url || '').trim() || DEFAULT_CFG.url,
-      male: Boolean(form.male),
-      age: Math.min(120, Math.max(10, Number(form.age) || 30)),
-      h: Math.min(250, Math.max(100, Number(form.h) || 170)),
-      w: Math.min(350, Math.max(30, Number(form.w) || 70)),
-      act: Number(form.act) || 1.375,
-      def: Math.min(2500, Math.max(0, Number(form.def) || 500)),
-      profileUpdatedAt: Date.now()
+      ...profile,
+      profileUpdatedAt: profileChanged ? Date.now() : (cfg.profileUpdatedAt || 0)
     });
   }
 

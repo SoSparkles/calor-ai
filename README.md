@@ -7,6 +7,7 @@ Applicazione multi-piattaforma per gestire il deficit calorico, i macronutrienti
 - **Diario giornaliero e fasce pasto**: organizzazione per *Colazione*, *Pranzo*, *Cena* e *Spuntino* con inserimento/modifica manuale e navigazione tra i giorni.
 - **Fabbisogno e andamento**: calcolo BMR e TDEE con formula di Mifflin-St Jeor, anello calorico giornaliero e grafici a **7 e 30 giorni** per calorie e peso corporeo.
 - **Sync privato tra dispositivi**: inserendo un Personal Access Token (PAT) GitHub con permesso `gist`, i dati si sincronizzano automaticamente tramite un Gist privato (`calorai_sync.json`), senza server esterni.
+- Gli endpoint IA personalizzati devono usare HTTPS; HTTP è accettato solo per `localhost` durante lo sviluppo.
 
 ## Struttura del progetto
 - `app/` — App Android nativa in Kotlin e Jetpack Compose.
@@ -32,11 +33,11 @@ npm run dev
 ```
 
 ## Release Android (`.apk`) e iOS (`.ipa`)
-I workflow partono quando invii un tag SemVer valido, ad esempio `v2.2.0` oppure `v2.2.0-beta.1`. I tag con suffisso `-beta` generano una prerelease GitHub; i tag senza suffisso generano una release stabile. I workflow compilano e allegano:
+I workflow partono quando invii un tag SemVer valido, ad esempio `v2.2.0` oppure `v2.2.0-beta.1`. I tag con suffisso `-beta` generano una prerelease GitHub; i tag senza suffisso generano una release stabile. Ogni release include `SHA256SUMS.txt` con i checksum SHA-256. Il workflow Android usa un versionCode di release basato sul numero di esecuzione con offset, così resta sopra il fallback locale. Gli artefatti allegati sono:
 - **`CalorAI-<tag>.apk`** per Android.
 - **`CalorAI-<tag>.ipa`** per iOS, non firmato e da firmare per il sideloading.
 
-Per firmare l'APK di release, configura nei **Settings → Secrets and variables → Actions** della repository i secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`. Mantieni al sicuro la keystore e riusa sempre la stessa per gli aggiornamenti Android.
+Per firmare l'APK di release, configura nei **Settings → Secrets and variables → Actions** della repository i secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`. Mantieni al sicuro la keystore e riusa sempre la stessa per gli aggiornamenti Android. L'updater Android verifica il checksum dichiarato dalla release e che la firma corrisponda all'app installata prima di aprire l'installer.
 
 ## Tutorial: creare e usare il Personal Access Token (PAT)
 Per sincronizzare i dati tra sito web e app tramite un Gist privato (`calorai_sync.json`) ti serve un **Personal Access Token (classic)** di GitHub:

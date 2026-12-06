@@ -18,6 +18,12 @@ struct IOSUpdateAlert: Identifiable {
     let url: URL
 }
 
+private struct EntrySheetPresentation: Identifiable {
+    let id = UUID()
+    let entry: Entry?
+    let defaultMeal: String
+}
+
 private struct GitHubReleaseAsset: Decodable {
     let name: String
 }
@@ -106,7 +112,7 @@ extension View {
 struct ContentView: View {
     @State private var cfg: Cfg = LocalStorage.loadCfg()
     @State private var log: [String: [Entry]] = LocalStorage.loadLog()
-    @State private var weights: [String: Double] = LocalStorage.loadWeights()
+    @State private var weights: [String: WeightRecord] = LocalStorage.loadWeights()
     @State private var deletedIds: Set<Int64> = LocalStorage.loadDeleted()
 
     @State private var currentDate: String = DateHelper.string()
@@ -118,10 +124,11 @@ struct ContentView: View {
     @State private var busy: Bool = false
     @State private var isSyncing: Bool = false
     @State private var syncTask: Task<Void, Never>? = nil
+    @State private var pendingSync = false
+    @State private var pendingManualSync = false
 
     @State private var settingsOpen: Bool = false
-    @State private var entryModalOpen: Bool = false
-    @State private var editingEntry: Entry? = nil
+    @State private var entrySheet: EntrySheetPresentation?
     @State private var weightModalOpen: Bool = false
 
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
@@ -161,6 +168,10 @@ struct ContentView: View {
             .navigationBarHidden(true)
         }
         .task {
+            if let error = LocalStorage.consumeCredentialStorageError() {
+                statusMsg = "Migrazione credenziali Keychain fallita: \(error)"
+                statusIsInfo = false
+            }
             if !cfg.ghToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 await runSync(manual: false)
             }
@@ -197,35 +208,58 @@ struct ContentView: View {
         .sheet(isPresented: $settingsOpen) {
             SettingsSheet(cfg: cfg) { updated in
                 var withTs = updated
-                withTs.profileUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+                let profileChanged = withTs.male != cfg.male ||
+                    withTs.age != cfg.age ||
+                    withTs.h != cfg.h ||
+                    withTs.w != cfg.w ||
+                    withTs.act != cfg.act ||
+                    withTs.def != cfg.def
+                withTs.profileUpdatedAt = profileChanged
+                    ? Int64(Date().timeIntervalSince1970 * 1000.0)
+                    : cfg.profileUpdatedAt
+                do {
+                    try LocalStorage.saveCfg(withTs)
+                } catch {
+                    statusMsg = "Salvataggio credenziali fallito: \(error.localizedDescription)"
+                    statusIsInfo = false
+                    return
+                }
                 cfg = withTs
-                LocalStorage.saveCfg(withTs)
                 settingsOpen = false
                 Task { await runSync(manual: true) }
             }
         }
-        .sheet(isPresented: $entryModalOpen) {
-            EntrySheet(entry: editingEntry, defaultMeal: selectedMeal) { saved in
+        .sheet(item: $entrySheet) { presentation in
+            EntrySheet(entry: presentation.entry, defaultMeal: presentation.defaultMeal) { saved in
                 var dayList = log[currentDate] ?? []
-                if editingEntry != nil {
+                if presentation.entry != nil {
                     dayList = dayList.map { $0.id == saved.id ? saved : $0 }
                 } else {
                     dayList.append(saved)
                 }
                 log[currentDate] = dayList
                 LocalStorage.saveLog(log)
-                entryModalOpen = false
+                entrySheet = nil
                 Task { await runSync(manual: false) }
             }
         }
         .sheet(isPresented: $weightModalOpen) {
-            WeightSheet(date: currentDate, initialWeight: weights[currentDate] ?? cfg.w) { val in
-                weights[currentDate] = val
+            WeightSheet(date: currentDate, initialWeight: weights[currentDate]?.value ?? cfg.w) { val in
+                weights[currentDate] = WeightRecord(value: val)
                 LocalStorage.saveWeights(weights)
                 if currentDate == DateHelper.string() {
-                    cfg.w = val
-                    cfg.profileUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
-                    LocalStorage.saveCfg(cfg)
+                    if cfg.w != val {
+                        var updatedCfg = cfg
+                        updatedCfg.w = val
+                        updatedCfg.profileUpdatedAt = Int64(Date().timeIntervalSince1970 * 1000.0)
+                        do {
+                            try LocalStorage.saveCfg(updatedCfg)
+                            cfg = updatedCfg
+                        } catch {
+                            statusMsg = "Salvataggio credenziali fallito: \(error.localizedDescription)"
+                            statusIsInfo = false
+                        }
+                    }
                 }
                 weightModalOpen = false
                 Task { await runSync(manual: false) }
@@ -376,7 +410,7 @@ struct ContentView: View {
 
         let weightPoints = (0..<chartRange).reversed().compactMap { offset -> (String, Double)? in
             let dStr = DateHelper.shift(DateHelper.string(), days: -offset)
-            guard let wVal = weights[dStr] else { return nil }
+            guard let wVal = weights[dStr]?.value else { return nil }
             return (dStr, wVal)
         }
 
@@ -447,7 +481,7 @@ struct ContentView: View {
                         .font(.caption)
                         .foregroundStyle(AppTheme.mt)
                 } else {
-                    Text("Peso attuale: \(String(format: "%.1f", weights[currentDate] ?? cfg.w)) kg")
+                    Text("Peso attuale: \(String(format: "%.1f", weights[currentDate]?.value ?? cfg.w)) kg")
                         .font(.caption)
                         .foregroundStyle(AppTheme.mt)
                 }
@@ -538,8 +572,7 @@ struct ContentView: View {
                 .disabled(busy)
 
                 Button("+") {
-                    editingEntry = nil
-                    entryModalOpen = true
+                    entrySheet = EntrySheetPresentation(entry: nil, defaultMeal: selectedMeal)
                 }
                 .font(.headline)
                 .foregroundStyle(AppTheme.tx)
@@ -603,8 +636,7 @@ struct ContentView: View {
                                 .padding(.vertical, 4)
                                 .contentShape(Rectangle())
                                 .onTapGesture {
-                                    editingEntry = item
-                                    entryModalOpen = true
+                                    entrySheet = EntrySheetPresentation(entry: item, defaultMeal: item.meal)
                                 }
                             }
                         }
@@ -724,21 +756,37 @@ struct ContentView: View {
     }
 
     private func runSync(manual: Bool) async {
-        syncTask?.cancel()
-        if !manual {
-            syncTask = Task {
-                try? await Task.sleep(nanoseconds: 4_000_000_000)
-                guard !Task.isCancelled else { return }
-                await performSync(manual: false)
-            }
+        if manual {
+            syncTask?.cancel()
+            syncTask = nil
+            await performSync(manual: true)
             return
         }
-        await performSync(manual: true)
+        syncTask?.cancel()
+        syncTask = Task {
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            guard !Task.isCancelled else { return }
+            syncTask = nil
+            await performSync(manual: false)
+        }
     }
 
     private func performSync(manual: Bool) async {
-        guard !isSyncing else { return }
+        guard !isSyncing else {
+            pendingSync = true
+            pendingManualSync = pendingManualSync || manual
+            return
+        }
         isSyncing = true
+        defer {
+            isSyncing = false
+            if pendingSync {
+                let retryManually = pendingManualSync
+                pendingSync = false
+                pendingManualSync = false
+                Task { await runSync(manual: retryManually) }
+            }
+        }
         do {
             let (newCfg, newLog, newWeights, newDeleted, text) = try await GistSyncService.sync(
                 cfg: cfg,
@@ -746,25 +794,24 @@ struct ContentView: View {
                 localWeights: weights,
                 localDeleted: deletedIds
             )
-            cfg = newCfg
-            log = newLog
-            weights = newWeights
-            deletedIds = newDeleted
-            LocalStorage.saveCfg(cfg)
-            LocalStorage.saveLog(log)
-            LocalStorage.saveWeights(weights)
-            LocalStorage.saveDeleted(deletedIds)
-            if manual {
+            if !pendingSync {
+                try LocalStorage.saveCfg(newCfg)
+                cfg = newCfg
+                log = newLog
+                weights = newWeights
+                deletedIds = newDeleted
+                LocalStorage.saveLog(log)
+                LocalStorage.saveWeights(weights)
+                LocalStorage.saveDeleted(deletedIds)
+            }
+            if manual && !pendingSync {
                 statusMsg = text
                 statusIsInfo = true
             }
         } catch {
-            if manual {
-                statusMsg = "Sync: \(error.localizedDescription)"
-                statusIsInfo = false
-            }
+            statusMsg = "Sync: \(error.localizedDescription)"
+            statusIsInfo = false
         }
-        isSyncing = false
     }
 }
 

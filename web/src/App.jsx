@@ -29,6 +29,10 @@ export default function App() {
 
   const [isSyncing, setIsSyncing] = useState(false);
   const syncLockRef = useRef(false);
+  const pendingSyncRef = useRef(false);
+  const pendingManualSyncRef = useRef(false);
+  const pendingSyncStoreRef = useRef(null);
+  const syncRunnerRef = useRef(null);
   const syncTimerRef = useRef(null);
   const [syncState, setSyncState] = useState('');
   const [syncText, setSyncText] = useState('Sync non configurato');
@@ -44,60 +48,95 @@ export default function App() {
     setStatusIsInfo(isInfo);
   }, []);
 
+  const persistLocalState = useCallback(nextStore => {
+    try {
+      saveLocalState(nextStore);
+      return true;
+    } catch (err) {
+      setMsg(err.message || 'Impossibile salvare i dati localmente.');
+      return false;
+    }
+  }, [setMsg]);
+
   const handleSyncStatus = useCallback((state, text) => {
     setSyncState(state);
     setSyncText(text);
   }, []);
 
+  const runSyncNow = useCallback(async (manual, explicitStore = null) => {
+    if (syncLockRef.current) {
+      pendingSyncRef.current = true;
+      pendingManualSyncRef.current = pendingManualSyncRef.current || manual;
+      pendingSyncStoreRef.current = explicitStore || storeRef.current;
+      return;
+    }
+    syncLockRef.current = true;
+    setIsSyncing(true);
+    try {
+      const snapshot = explicitStore || storeRef.current;
+      const updated = await syncWithGitHub(snapshot, handleSyncStatus);
+      setStore(updated);
+      if (manual) setMsg('Sincronizzazione completata!', true);
+    } catch (err) {
+      handleSyncStatus('warn', err.message || 'Errore sync');
+      if (manual) setMsg(`Sync: ${err.message}`, false);
+    } finally {
+      syncLockRef.current = false;
+      setIsSyncing(false);
+      if (pendingSyncRef.current) {
+        const nextManual = pendingManualSyncRef.current;
+        const nextStore = pendingSyncStoreRef.current;
+        pendingSyncRef.current = false;
+        pendingManualSyncRef.current = false;
+        pendingSyncStoreRef.current = null;
+        setTimeout(() => syncRunnerRef.current?.(nextManual, nextStore), 0);
+      }
+    }
+  }, [handleSyncStatus, setMsg]);
+  syncRunnerRef.current = runSyncNow;
+
   const triggerSync = useCallback(
-    async (manual = false, explicitStore = null) => {
+    (manual = false, explicitStore = null) => {
       if (!manual) {
         if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
-        syncTimerRef.current = setTimeout(() => triggerSync(true, explicitStore), 4000);
+        syncTimerRef.current = setTimeout(() => {
+          syncTimerRef.current = null;
+          runSyncNow(false, explicitStore);
+        }, 4000);
         return;
       }
       if (syncTimerRef.current) {
         clearTimeout(syncTimerRef.current);
         syncTimerRef.current = null;
       }
-      if (syncLockRef.current) return;
-      syncLockRef.current = true;
-      setIsSyncing(true);
-      try {
-        const snapshot = explicitStore || storeRef.current;
-        const updated = await syncWithGitHub(snapshot, handleSyncStatus);
-        setStore(updated);
-        if (manual) setMsg('Sincronizzazione completata!', true);
-      } catch (err) {
-        handleSyncStatus('warn', err.message || 'Errore sync');
-        if (manual) setMsg(`Sync: ${err.message}`, false);
-      } finally {
-        syncLockRef.current = false;
-        setIsSyncing(false);
-      }
+      runSyncNow(true, explicitStore);
     },
-    [handleSyncStatus, setMsg]
+    [runSyncNow]
   );
 
   useEffect(() => {
     let cancelled = false;
-    loadSecrets().then(secrets => {
+    loadSecrets().then(async secrets => {
       if (cancelled) return;
       const legacyKey = storeRef.current.cfg.key || '';
       const legacyToken = storeRef.current.cfg.ghToken || '';
       const key = secrets.key || legacyKey;
       const ghToken = secrets.ghToken || legacyToken;
       if (legacyKey || legacyToken) {
-        saveSecrets({ key, ghToken });
+        await saveSecrets({ key, ghToken });
       }
       const nextCfg = { ...storeRef.current.cfg, key, ghToken };
       const nextStore = { ...storeRef.current, cfg: nextCfg };
-      saveLocalState(nextStore);
+      if (!persistLocalState(nextStore) && (legacyKey || legacyToken)) return;
       setStore(nextStore);
       if (ghToken) triggerSync(false, nextStore);
+    }).catch(err => {
+      if (cancelled) return;
+      handleSyncStatus('warn', 'Credenziali sicure non disponibili');
+      setMsg(`Impossibile caricare o salvare le credenziali: ${err.message}`);
     });
     return () => { cancelled = true; };
-  }, [triggerSync]);
+  }, [handleSyncStatus, persistLocalState, setMsg, triggerSync]);
 
   const formattedDateLabel = useMemo(() => {
     const today = localDateStr(new Date());
@@ -169,7 +208,7 @@ export default function App() {
           [targetDay]: [...(storeRef.current.log[targetDay] || []), ...items]
         }
       };
-      saveLocalState(nextStore);
+      if (!persistLocalState(nextStore)) return;
       setStore(nextStore);
       setFoodQuery('');
       setMsg('');
@@ -203,7 +242,7 @@ export default function App() {
           [targetDay]: [...(storeRef.current.log[targetDay] || []), ...items]
         }
       };
-      saveLocalState(nextStore);
+      if (!persistLocalState(nextStore)) return;
       setStore(nextStore);
       setFoodQuery('');
       setMsg('');
@@ -234,7 +273,7 @@ export default function App() {
         [day]: updatedDayList
       }
     };
-    saveLocalState(nextStore);
+    if (!persistLocalState(nextStore)) return;
     setStore(nextStore);
     setEntryModalOpen(false);
     triggerSync(false, nextStore);
@@ -258,18 +297,23 @@ export default function App() {
       log: nextLog,
       deletedIds: nextDeleted
     };
-    saveLocalState(nextStore);
+    if (!persistLocalState(nextStore)) return;
     setStore(nextStore);
     triggerSync(false, nextStore);
   }
 
-  function handleSaveSettings(newCfg) {
-    saveSecrets({ key: newCfg.key || '', ghToken: newCfg.ghToken || '' });
+  async function handleSaveSettings(newCfg) {
+    try {
+      await saveSecrets({ key: newCfg.key || '', ghToken: newCfg.ghToken || '' });
+    } catch (err) {
+      setMsg(`Impossibile salvare le credenziali in modo sicuro: ${err.message}`);
+      return;
+    }
     const nextStore = {
       ...storeRef.current,
       cfg: newCfg
     };
-    saveLocalState(nextStore);
+    if (!persistLocalState(nextStore)) return;
     setStore(nextStore);
     setSettingsOpen(false);
     triggerSync(true, nextStore);
@@ -282,13 +326,19 @@ export default function App() {
       ...storeRef.current,
       weights: {
         ...storeRef.current.weights,
-        [day]: val
+        [day]: { value: val, updatedAt: Date.now() }
       },
       cfg: isToday
-        ? { ...storeRef.current.cfg, w: val, profileUpdatedAt: Date.now() }
+        ? {
+          ...storeRef.current.cfg,
+          w: val,
+          profileUpdatedAt: storeRef.current.cfg.w === val
+            ? storeRef.current.cfg.profileUpdatedAt
+            : Date.now()
+        }
         : storeRef.current.cfg
     };
-    saveLocalState(nextStore);
+    if (!persistLocalState(nextStore)) return;
     setStore(nextStore);
     setWeightModalOpen(false);
     triggerSync(false, nextStore);
@@ -552,7 +602,7 @@ export default function App() {
       <WeightModal
         open={weightModalOpen}
         date={currentDate}
-        initialWeight={store.weights[currentDate] ?? store.cfg.w}
+        initialWeight={store.weights[currentDate]?.value ?? store.weights[currentDate] ?? store.cfg.w}
         onClose={() => setWeightModalOpen(false)}
         onSave={handleSaveWeight}
       />

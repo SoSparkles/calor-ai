@@ -32,6 +32,7 @@ async function getKey() {
     tx.objectStore(STORE_NAME).put(generated, KEY_ID);
     tx.oncomplete = resolve;
     tx.onerror = () => reject(tx.error);
+    tx.onabort = () => reject(tx.error || new Error('Salvataggio della chiave sicura annullato.'));
   });
   return generated;
 }
@@ -51,16 +52,12 @@ export async function saveSecrets({ key = '', ghToken = '' } = {}) {
 export async function loadSecrets() {
   const raw = localStorage.getItem(CIPHERTEXT_KEY);
   if (!raw) return { key: '', ghToken: '' };
-  try {
-    const payload = JSON.parse(raw);
-    const aesKey = await getKey();
-    const decrypted = await crypto.subtle.decrypt(
-      { name: 'AES-GCM', iv: new Uint8Array(payload.iv) },
-      aesKey,
-      new Uint8Array(payload.data)
-    );
-    return JSON.parse(new TextDecoder().decode(decrypted));
-  } catch {
-    return { key: '', ghToken: '' };
-  }
+  const payload = JSON.parse(raw);
+  const aesKey = await getKey();
+  const decrypted = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: new Uint8Array(payload.iv) },
+    aesKey,
+    new Uint8Array(payload.data)
+  );
+  return JSON.parse(new TextDecoder().decode(decrypted));
 }

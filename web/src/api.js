@@ -42,7 +42,11 @@ export function shiftDate(str, days) {
 }
 
 export function nextId(offset = 0) {
-  return Date.now() * 1000 + (offset % 1000);
+  const bytes = crypto.getRandomValues(new Uint8Array(7));
+  bytes[0] &= 0x1f;
+  let value = 0n;
+  for (const byte of bytes) value = (value << 8n) | BigInt(byte);
+  return Number(value || BigInt(offset + 1));
 }
 
 export function fmtNum(v) {
@@ -96,6 +100,21 @@ async function callOpenAiCompatible(cfg, model, messages, meal) {
   if (!cfg.key.trim()) throw new Error('Inserisci il Token API IA nelle Impostazioni.');
   let endpoint = cfg.url.trim().replace(/\/+$/, '');
   if (!endpoint.endsWith('/chat/completions')) endpoint += '/chat/completions';
+  let endpointUrl;
+  try {
+    endpointUrl = new URL(endpoint);
+  } catch {
+    throw new Error('Endpoint IA non valido.');
+  }
+  const localHosts = new Set(['localhost', '127.0.0.1', '[::1]']);
+  if (
+    endpointUrl.username ||
+    endpointUrl.password ||
+    (endpointUrl.protocol !== 'https:' &&
+      !(endpointUrl.protocol === 'http:' && localHosts.has(endpointUrl.hostname)))
+  ) {
+    throw new Error('L’endpoint IA deve usare HTTPS (HTTP è consentito solo su localhost).');
+  }
 
   const makeReq = async (useJsonFormat) => {
     const body = {
@@ -130,24 +149,47 @@ async function callOpenAiCompatible(cfg, model, messages, meal) {
 
   const data = await res.json();
   const raw = data.choices?.[0]?.message?.content || '';
-  const start = raw.indexOf('{');
-  const end = raw.lastIndexOf('}');
-  if (start === -1 || end <= start) throw new Error('Risposta IA non valida. Riprova.');
-
-  const parsed = JSON.parse(raw.slice(start, end + 1));
+  const parsed = parseFirstJsonObject(raw);
   const items = Array.isArray(parsed.items) ? parsed.items : (parsed.kcal !== undefined ? [parsed] : []);
   if (items.length === 0) throw new Error('Nessun alimento riconosciuto. Riprova.');
 
   return items.map((o, i) => ({
     id: nextId(i),
     name: String(o.name || 'Alimento').trim().slice(0, 80) || 'Alimento',
-    kcal: Math.max(0, Number(o.kcal) || 0),
-    p: Math.max(0, Number(o.p) || 0),
-    c: Math.max(0, Number(o.c) || 0),
-    f: Math.max(0, Number(o.f) || 0),
+    kcal: boundedNutrition(o.kcal, 20000),
+    p: boundedNutrition(o.p, 2000),
+    c: boundedNutrition(o.c, 2000),
+    f: boundedNutrition(o.f, 2000),
     meal: MEALS.includes(meal) ? meal : 'Pranzo',
     updatedAt: Date.now()
   }));
+}
+
+function parseFirstJsonObject(raw) {
+  const start = raw.indexOf('{');
+  if (start < 0) throw new Error('Risposta IA non valida. Riprova.');
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+  for (let i = start; i < raw.length; i += 1) {
+    const char = raw[i];
+    if (inString) {
+      if (escaped) escaped = false;
+      else if (char === '\\') escaped = true;
+      else if (char === '"') inString = false;
+      continue;
+    }
+    if (char === '"') inString = true;
+    else if (char === '{') depth += 1;
+    else if (char === '}' && --depth === 0) return JSON.parse(raw.slice(start, i + 1));
+  }
+  throw new Error('Risposta IA non valida. Riprova.');
+}
+
+function boundedNutrition(value, maximum) {
+  const number = Number(value ?? 0);
+  if (!Number.isFinite(number)) throw new Error('La risposta IA contiene valori nutrizionali non validi.');
+  return Math.min(maximum, Math.max(0, number));
 }
 
 export async function estimateMealText(cfg, text, meal) {

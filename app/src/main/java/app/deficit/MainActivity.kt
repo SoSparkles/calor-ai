@@ -15,6 +15,7 @@ import android.Manifest
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Base64
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Color as AndroidColor
@@ -111,10 +112,21 @@ data class Cfg(
 
 data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo", val updatedAt: Long = System.currentTimeMillis())
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
-data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val weights: Map<String, Double>, val deletedIds: Set<Long>, val statusText: String)
-data class AndroidRelease(val version: String, val apkUrl: String, val releaseUrl: String)
+data class WeightRecord(val value: Double, val updatedAt: Long = 0L)
+data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val weights: Map<String, WeightRecord>, val deletedIds: Set<Long>, val statusText: String)
+data class AndroidRelease(val version: String, val apkUrl: String, val sha256: String, val releaseUrl: String)
+private data class SyncRequest(
+    val cfg: Cfg,
+    val log: Map<String, List<Entry>>,
+    val weights: Map<String, WeightRecord>,
+    val deletedIds: Set<Long>,
+    val showToast: Boolean
+)
 
-fun nextId(offset: Int = 0): Long = System.currentTimeMillis() * 1000L + (offset % 1000)
+private val entryIdRandom = java.security.SecureRandom()
+fun nextId(offset: Int = 0): Long = (entryIdRandom.nextLong() and ((1L shl 53) - 1)).let { if (it == 0L) offset.toLong() + 1 else it }
+
+private data class HttpResult(val code: Int, val text: String, val etag: String?)
 
 private data class SemanticVersion(
     val major: Int,
@@ -197,17 +209,23 @@ fun fetchLatestAndroidRelease(includePrereleases: Boolean): AndroidRelease? = ru
         if (!releaseUrl.startsWith("https://")) continue
         val assets = release.optJSONArray("assets") ?: JSONArray()
         var apkUrl = ""
+        var apkSha256 = ""
         for (assetIndex in 0 until assets.length()) {
             val asset = assets.getJSONObject(assetIndex)
             if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
                 apkUrl = asset.optString("browser_download_url")
+                apkSha256 = asset.optString("digest").removePrefix("sha256:").lowercase()
                 break
             }
         }
-        if (!apkUrl.startsWith("https://")) continue
+        val apkUri = runCatching { URL(apkUrl) }.getOrNull()
+        if (apkUri?.protocol != "https" ||
+            apkUri.host != "github.com" ||
+            !apkUri.path.startsWith("/SoSparkles/calor-ai/releases/download/") ||
+            !apkSha256.matches(Regex("^[a-f0-9]{64}$"))) continue
         if (bestVersion == null || compareSemanticVersions(version, bestVersion) > 0) {
             bestVersion = version
-            bestRelease = AndroidRelease(rawTag.removePrefix("v"), apkUrl, releaseUrl)
+            bestRelease = AndroidRelease(rawTag.removePrefix("v"), apkUrl, apkSha256, releaseUrl)
         }
     }
     bestRelease
@@ -235,12 +253,23 @@ fun loadCfg(context: Context, sp: SharedPreferences): Cfg {
     val d = Cfg()
     val legacyKey = sp.getString("key", "") ?: ""
     val legacyGitHub = sp.getString("ghToken", "") ?: ""
-    val secure = SecureCredentials.load(context)
+    val secure = try {
+        SecureCredentials.load(context)
+    } catch (e: Exception) {
+        sp.edit().putString("credentialRecoveryWarning", "Impossibile recuperare le credenziali cifrate: ${e.message ?: "errore Keystore"}. Inseriscile nuovamente nelle impostazioni.")
+            .apply()
+        "" to ""
+    }
     val key = secure.first.ifBlank { legacyKey }
     val githubPat = secure.second.ifBlank { legacyGitHub }
     if (legacyKey.isNotBlank() || legacyGitHub.isNotBlank()) {
-        SecureCredentials.save(context, key, githubPat)
-        sp.edit().remove("key").remove("ghToken").apply()
+        try {
+            SecureCredentials.save(context, key, githubPat)
+            sp.edit().remove("key").remove("ghToken").apply()
+        } catch (e: Exception) {
+            sp.edit().putString("credentialRecoveryWarning", "Migrazione credenziali sicure fallita: ${e.message ?: "errore Keystore"}. I valori legacy sono stati conservati.")
+                .apply()
+        }
     }
     return Cfg(
         key = key,
@@ -260,6 +289,7 @@ fun loadCfg(context: Context, sp: SharedPreferences): Cfg {
 }
 
 fun saveCfg(context: Context, sp: SharedPreferences, c: Cfg) {
+    SecureCredentials.save(context, c.key, c.ghToken)
     sp.edit()
         .putString("model", c.model)
         .putString("visionModel", c.visionModel)
@@ -275,7 +305,6 @@ fun saveCfg(context: Context, sp: SharedPreferences, c: Cfg) {
         .putString("gistId", c.gistId)
         .putLong("profileUpdatedAt", c.profileUpdatedAt)
         .apply()
-    SecureCredentials.save(context, c.key, c.ghToken)
 }
 
 fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
@@ -307,14 +336,23 @@ fun loadDeleted(sp: SharedPreferences): Set<Long> = runCatching {
     (0 until a.length()).map { a.getLong(it) }.toSet()
 }.getOrDefault(emptySet())
 
-fun loadWeights(sp: SharedPreferences): Map<String, Double> = runCatching {
+fun loadWeights(sp: SharedPreferences): Map<String, WeightRecord> = runCatching {
     val o = JSONObject(sp.getString("weights", "{}") ?: "{}")
-    o.keys().asSequence().associateWith { o.getDouble(it) }
+    o.keys().asSequence().associateWith { day ->
+        val raw = o.get(day)
+        if (raw is JSONObject) {
+            WeightRecord(raw.getDouble("value"), raw.optLong("updatedAt", 0L))
+        } else {
+            WeightRecord((raw as Number).toDouble(), 0L)
+        }
+    }
 }.getOrDefault(emptyMap())
 
-fun saveWeights(sp: SharedPreferences, weights: Map<String, Double>) {
+fun saveWeights(sp: SharedPreferences, weights: Map<String, WeightRecord>) {
     val o = JSONObject()
-    weights.forEach { (day, value) -> o.put(day, value) }
+    weights.forEach { (day, weight) ->
+        o.put(day, JSONObject().put("value", weight.value).put("updatedAt", weight.updatedAt))
+    }
     sp.edit().putString("weights", o.toString()).apply()
 }
 
@@ -328,8 +366,9 @@ private fun httpRequest(
     method: String,
     token: String,
     body: String? = null,
-    isGitHub: Boolean = false
-): Pair<Int, String> {
+    isGitHub: Boolean = false,
+    ifMatch: String? = null
+): HttpResult {
     val actualMethod = if (method == "PATCH") "POST" else method
     val con = (URL(urlStr).openConnection() as HttpURLConnection).apply {
         requestMethod = actualMethod
@@ -340,6 +379,7 @@ private fun httpRequest(
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         }
+        if (ifMatch != null) setRequestProperty("If-Match", ifMatch)
         if (method == "PATCH") {
             setRequestProperty("X-HTTP-Method-Override", "PATCH")
         }
@@ -355,13 +395,13 @@ private fun httpRequest(
         val code = con.responseCode
         val stream = if (code in 200..299) con.inputStream else con.errorStream
         val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        code to txt
+        HttpResult(code, txt, con.getHeaderField("ETag"))
     } finally {
         con.disconnect()
     }
 }
 
-private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: Map<String, Double>, deletedIds: Set<Long>): String {
+private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: Map<String, WeightRecord>, deletedIds: Set<Long>): String {
     val root = JSONObject()
         .put("version", 2)
         .put("updatedAt", System.currentTimeMillis())
@@ -394,7 +434,9 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: M
     }
     root.put("log", logObj)
     val weightsObj = JSONObject()
-    weights.forEach { (day, value) -> weightsObj.put(day, value) }
+    weights.forEach { (day, weight) ->
+        weightsObj.put(day, JSONObject().put("value", weight.value).put("updatedAt", weight.updatedAt))
+    }
     root.put("weights", weightsObj)
     root.put("deletedIds", JSONArray(deletedIds.toList().takeLast(500)))
     return root.toString(2)
@@ -403,40 +445,32 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: M
 suspend fun syncWithGist(
     cfg: Cfg,
     localLog: Map<String, List<Entry>>,
-    localWeights: Map<String, Double>,
+    localWeights: Map<String, WeightRecord>,
     localDeleted: Set<Long>
 ): SyncResult = withContext(Dispatchers.IO) {
     val token = cfg.ghToken.trim()
     if (token.isBlank()) error("Token GitHub mancante")
 
     var activeGistId = cfg.gistId.trim()
-    var remoteContent: String? = null
 
     if (activeGistId.isNotEmpty()) {
-        val (code, txt) = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
-        if (code == 200) {
-            val files = JSONObject(txt).optJSONObject("files")
-            remoteContent = files?.optJSONObject(SYNC_FILENAME)?.optString("content")
-        } else if (code == 404) {
+        val response = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
+        if (response.code == 404) {
             activeGistId = ""
-        } else {
-            error("Errore Gist ($code)")
+        } else if (response.code != 200) {
+            error("Errore Gist (${response.code})")
         }
     }
 
     if (activeGistId.isEmpty()) {
-        val (listCode, listTxt) = httpRequest("https://api.github.com/gists?per_page=50", "GET", token, isGitHub = true)
-        if (listCode !in 200..299) error("Token GitHub non valido ($listCode)")
-        val arr = JSONArray(listTxt)
+        val response = httpRequest("https://api.github.com/gists?per_page=50", "GET", token, isGitHub = true)
+        if (response.code !in 200..299) error("Token GitHub non valido (${response.code})")
+        val arr = JSONArray(response.text)
         for (i in 0 until arr.length()) {
             val g = arr.getJSONObject(i)
             val files = g.optJSONObject("files")
             if (files != null && files.has(SYNC_FILENAME)) {
                 activeGistId = g.getString("id")
-                val (gCode, gTxt) = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
-                if (gCode == 200) {
-                    remoteContent = JSONObject(gTxt).optJSONObject("files")?.optJSONObject(SYNC_FILENAME)?.optString("content")
-                }
                 break
             }
         }
@@ -448,9 +482,9 @@ suspend fun syncWithGist(
             .put("description", "CalorAI Sync Data")
             .put("public", false)
             .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", payload)))
-        val (createCode, createTxt) = httpRequest("https://api.github.com/gists", "POST", token, createBody.toString(), isGitHub = true)
-        if (createCode !in 200..299) error("Creazione Gist fallita ($createCode)")
-        val newId = JSONObject(createTxt).getString("id")
+        val response = httpRequest("https://api.github.com/gists", "POST", token, createBody.toString(), isGitHub = true)
+        if (response.code !in 200..299) error("Creazione Gist fallita (${response.code})")
+        val newId = JSONObject(response.text).getString("id")
         return@withContext SyncResult(
             cfg = cfg.copy(gistId = newId),
             log = localLog,
@@ -460,82 +494,123 @@ suspend fun syncWithGist(
         )
     }
 
-    var mergedCfg = cfg.copy(gistId = activeGistId)
-    val mergedDeleted = localDeleted.toMutableSet()
-    val mergedWeights = localWeights.toMutableMap()
-    val remoteLog = mutableMapOf<String, List<Entry>>()
+    repeat(3) {
+        val current = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
+        if (current.code != 200) error("Lettura Gist fallita (${current.code})")
+        val etag = current.etag ?: error("GitHub non ha restituito l’ETag del Gist; sync interrotto per proteggere i dati.")
+        val remoteContent = extractGistContent(current.text, token)
+        val rJson = try {
+            JSONObject(remoteContent)
+        } catch (e: org.json.JSONException) {
+            error("Il JSON remoto del Gist non è valido: sync interrotto per evitare la perdita dello storico.")
+        }
+        if (!rJson.has("version") && !rJson.has("profile") && !rJson.has("log") && !rJson.has("weights") && !rJson.has("deletedIds")) {
+            error("Formato Gist non riconosciuto; sync interrotto per proteggere lo storico.")
+        }
 
-    if (!remoteContent.isNullOrBlank()) {
-        runCatching {
-            val rJson = JSONObject(remoteContent)
-            val rDel = rJson.optJSONArray("deletedIds")
-            if (rDel != null) {
-                for (i in 0 until rDel.length()) mergedDeleted.add(rDel.getLong(i))
-            }
-            val rProfTs = rJson.optLong("profileUpdatedAt", 0L)
-            val rProf = rJson.optJSONObject("profile")
-            if (rProf != null && rProfTs > mergedCfg.profileUpdatedAt) {
-                mergedCfg = mergedCfg.copy(
-                    male = rProf.optBoolean("male", mergedCfg.male),
-                    age = rProf.optInt("age", mergedCfg.age),
-                    h = rProf.optInt("h", mergedCfg.h),
-                    w = rProf.optDouble("w", mergedCfg.w),
-                    act = rProf.optDouble("act", mergedCfg.act),
-                    def = rProf.optInt("def", mergedCfg.def),
-                    profileUpdatedAt = rProfTs
-                )
-            }
-            val rWeights = rJson.optJSONObject("weights")
-            if (rWeights != null) {
-                rWeights.keys().forEach { dayKey ->
-                    if (!mergedWeights.containsKey(dayKey)) {
-                        mergedWeights[dayKey] = rWeights.getDouble(dayKey)
-                    }
+        var mergedCfg = cfg.copy(gistId = activeGistId)
+        val mergedDeleted = localDeleted.toMutableSet()
+        val rDel = rJson.optJSONArray("deletedIds")
+        if (rDel != null) for (i in 0 until rDel.length()) mergedDeleted.add(rDel.getLong(i))
+        val rProfTs = rJson.optLong("profileUpdatedAt", 0L)
+        val rProf = rJson.optJSONObject("profile")
+        if (rProf != null && rProfTs > mergedCfg.profileUpdatedAt) {
+            mergedCfg = mergedCfg.copy(
+                male = rProf.optBoolean("male", mergedCfg.male),
+                age = rProf.optInt("age", mergedCfg.age),
+                h = rProf.optInt("h", mergedCfg.h),
+                w = rProf.optDouble("w", mergedCfg.w),
+                act = rProf.optDouble("act", mergedCfg.act),
+                def = rProf.optInt("def", mergedCfg.def),
+                profileUpdatedAt = rProfTs
+            )
+        }
+
+        val mergedWeights = mutableMapOf<String, WeightRecord>()
+        val remoteWeights = rJson.optJSONObject("weights")
+        if (remoteWeights != null) {
+            remoteWeights.keys().forEach { dayKey ->
+                val value = remoteWeights.get(dayKey)
+                mergedWeights[dayKey] = if (value is JSONObject) {
+                    WeightRecord(value.getDouble("value"), value.optLong("updatedAt", 0L))
+                } else {
+                    WeightRecord((value as Number).toDouble(), 0L)
                 }
             }
-            val rLogObj = rJson.optJSONObject("log")
-            if (rLogObj != null) {
-                rLogObj.keys().forEach { dayKey ->
-                    val arr = rLogObj.getJSONArray(dayKey)
-                    remoteLog[dayKey] = List(arr.length()) { i ->
-                        val e = arr.getJSONObject(i)
-                        val rawMeal = e.optString("meal", "Pranzo")
-                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
-                    }
+        }
+        localWeights.forEach { (dayKey, local) ->
+            val remote = mergedWeights[dayKey]
+            if (remote == null || local.updatedAt >= remote.updatedAt) mergedWeights[dayKey] = local
+        }
+
+        val remoteLog = mutableMapOf<String, List<Entry>>()
+        val rLogObj = rJson.optJSONObject("log")
+        if (rLogObj != null) {
+            rLogObj.keys().forEach { dayKey ->
+                val arr = rLogObj.getJSONArray(dayKey)
+                remoteLog[dayKey] = List(arr.length()) { i ->
+                    val e = arr.getJSONObject(i)
+                    val rawMeal = e.optString("meal", "Pranzo")
+                    Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
                 }
             }
         }
-    }
 
-    val allDays = localLog.keys + remoteLog.keys
-    val mergedLog = mutableMapOf<String, List<Entry>>()
-    allDays.forEach { dayKey ->
-        val byId = LinkedHashMap<Long, Entry>()
-        remoteLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
-        localLog[dayKey].orEmpty().forEach { localEntry ->
-            if (localEntry.id !in mergedDeleted) {
-                val existing = byId[localEntry.id]
-                if (existing == null || localEntry.updatedAt >= existing.updatedAt) byId[localEntry.id] = localEntry
+        val allDays = localLog.keys + remoteLog.keys
+        val mergedLog = mutableMapOf<String, List<Entry>>()
+        allDays.forEach { dayKey ->
+            val byId = LinkedHashMap<Long, Entry>()
+            remoteLog[dayKey].orEmpty().forEach { if (it.id !in mergedDeleted) byId[it.id] = it }
+            localLog[dayKey].orEmpty().forEach { localEntry ->
+                if (localEntry.id !in mergedDeleted) {
+                    val existing = byId[localEntry.id]
+                    if (existing == null || localEntry.updatedAt >= existing.updatedAt) byId[localEntry.id] = localEntry
+                }
             }
+            if (byId.isNotEmpty()) mergedLog[dayKey] = byId.values.toList()
         }
-        if (byId.isNotEmpty()) {
-            mergedLog[dayKey] = byId.values.toList()
-        }
+
+        val trimmedDeleted = mergedDeleted.toList().takeLast(500).toSet()
+        val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedWeights, trimmedDeleted)
+        val patchBody = JSONObject()
+            .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", finalPayload)))
+        val patch = httpRequest(
+            "https://api.github.com/gists/$activeGistId",
+            "PATCH",
+            token,
+            patchBody.toString(),
+            isGitHub = true,
+            ifMatch = etag
+        )
+        if (patch.code == 412) return@repeat
+        if (patch.code !in 200..299) error("Aggiornamento Gist fallito (${patch.code})")
+
+        return@withContext SyncResult(
+            cfg = mergedCfg,
+            log = mergedLog,
+            weights = mergedWeights,
+            deletedIds = trimmedDeleted,
+            statusText = "Sincronizzato con GitHub Gist"
+        )
     }
+    error("Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.")
+}
 
-    val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedWeights, mergedDeleted)
-    val patchBody = JSONObject()
-        .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", finalPayload)))
-    val (patchCode, _) = httpRequest("https://api.github.com/gists/$activeGistId", "PATCH", token, patchBody.toString(), isGitHub = true)
-    if (patchCode !in 200..299) error("Aggiornamento Gist fallito ($patchCode)")
-
-    SyncResult(
-        cfg = mergedCfg,
-        log = mergedLog,
-        weights = mergedWeights,
-        deletedIds = mergedDeleted.toList().takeLast(500).toSet(),
-        statusText = "Sincronizzato con GitHub Gist"
-    )
+private fun extractGistContent(gistJson: String, token: String): String {
+    val file = JSONObject(gistJson).optJSONObject("files")?.optJSONObject(SYNC_FILENAME)
+        ?: error("Il Gist non contiene il file di sincronizzazione; nessun dato è stato modificato.")
+    if (file.optBoolean("truncated")) {
+        val rawUrl = file.optString("raw_url")
+        val parsed = URL(rawUrl)
+        if (parsed.protocol != "https" || parsed.host != "gist.githubusercontent.com") {
+            error("URL Gist raw non attendibile; sync interrotto per proteggere lo storico.")
+        }
+        val raw = httpRequest(rawUrl, "GET", token)
+        if (raw.code != 200) error("Download del Gist completo fallito (${raw.code})")
+        return raw.text
+    }
+    return file.optString("content").takeIf { it.isNotEmpty() }
+        ?: error("Contenuto Gist mancante o illeggibile.")
 }
 
 suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entry> = withContext(Dispatchers.IO) {
@@ -546,6 +621,7 @@ suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entr
     val endpoint = cfg.url.trim().trimEnd('/').let {
         if (it.endsWith("/chat/completions")) it else "$it/chat/completions"
     }
+    validateAiEndpoint(endpoint)
     val messages = JSONArray()
         .put(JSONObject().put("role", "system").put("content", PROMPT))
         .put(JSONObject().put("role", "user").put("content", text))
@@ -559,8 +635,8 @@ suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entr
     var (code, txt) = httpRequest(endpoint, "POST", cfg.key.trim(), buildBody(true).toString())
     if (code == 400 && txt.contains("response_format", ignoreCase = true)) {
         val retry = httpRequest(endpoint, "POST", cfg.key.trim(), buildBody(false).toString())
-        code = retry.first
-        txt = retry.second
+        code = retry.code
+        txt = retry.text
     }
 
     if (code !in 200..299) {
@@ -576,11 +652,7 @@ suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entr
         .getJSONObject("message")
         .getString("content")
 
-    val start = rawContent.indexOf('{')
-    val end = rawContent.lastIndexOf('}')
-    if (start == -1 || end <= start) error("Risposta non valida dal modello. Riprova.")
-
-    val parsed = JSONObject(rawContent.substring(start, end + 1))
+    val parsed = firstJsonObject(rawContent)
     val items = when {
         parsed.has("items") -> parsed.getJSONArray("items")
         parsed.has("kcal") -> JSONArray().put(parsed)
@@ -593,10 +665,10 @@ suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entr
         Entry(
             id = nextId(i),
             name = o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80),
-            kcal = max(0.0, o.optDouble("kcal", 0.0)),
-            p = max(0.0, o.optDouble("p", 0.0)),
-            c = max(0.0, o.optDouble("c", 0.0)),
-            f = max(0.0, o.optDouble("f", 0.0)),
+            kcal = boundedNutrition(o, "kcal", 20000.0),
+            p = boundedNutrition(o, "p", 2000.0),
+            c = boundedNutrition(o, "c", 2000.0),
+            f = boundedNutrition(o, "f", 2000.0),
             meal = if (meal in MEALS) meal else "Pranzo"
         )
     }
@@ -619,6 +691,7 @@ suspend fun estimateImage(cfg: Cfg, bitmap: Bitmap, note: String, meal: String):
     if (cfg.url.isBlank()) error("Inserisci l'endpoint nelle impostazioni.")
     val activeModel = cfg.visionModel.trim().ifBlank { cfg.model.trim().ifBlank { "meta-llama/llama-4-scout-17b-16e-instruct" } }
     val endpoint = cfg.url.trim().trimEnd('/').let { if (it.endsWith("/chat/completions")) it else "$it/chat/completions" }
+    validateAiEndpoint(endpoint)
     val userText = note.trim().ifBlank { "Analizza questo piatto o questa etichetta nutrizionale." }
     val messages = JSONArray()
         .put(JSONObject().put("role", "system").put("content", PROMPT_VISION))
@@ -634,27 +707,76 @@ suspend fun estimateImage(cfg: Cfg, bitmap: Bitmap, note: String, meal: String):
     if (code == 400 && txt.contains("response_format", ignoreCase = true)) {
         val retryBody = JSONObject(body.toString()).apply { remove("response_format") }
         val retry = httpRequest(endpoint, "POST", cfg.key.trim(), retryBody.toString())
-        code = retry.first
-        txt = retry.second
+        code = retry.code
+        txt = retry.text
     }
     if (code !in 200..299) {
         val errMsg = runCatching { JSONObject(txt).getJSONObject("error").getString("message") }.getOrDefault(txt.take(160))
         error("Errore $code${if (errMsg.isNotBlank()) ": $errMsg" else ""}")
     }
     val rawContent = JSONObject(txt).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
-    val start = rawContent.indexOf('{')
-    val end = rawContent.lastIndexOf('}')
-    if (start == -1 || end <= start) error("Risposta non valida dal modello. Riprova.")
-    val parsed = JSONObject(rawContent.substring(start, end + 1))
+    val parsed = firstJsonObject(rawContent)
     val items = when {
         parsed.has("items") -> parsed.getJSONArray("items")
         parsed.has("kcal") -> JSONArray().put(parsed)
         else -> error("Formato risposta non riconosciuto. Riprova.")
     }
+    if (items.length() == 0) error("Nessun alimento riconosciuto. Riprova.")
     List(items.length()) { i ->
         val o = items.getJSONObject(i)
-        Entry(nextId(i), o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80), max(0.0, o.optDouble("kcal", 0.0)), max(0.0, o.optDouble("p", 0.0)), max(0.0, o.optDouble("c", 0.0)), max(0.0, o.optDouble("f", 0.0)), if (meal in MEALS) meal else "Pranzo")
+        Entry(nextId(i), o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80), boundedNutrition(o, "kcal", 20000.0), boundedNutrition(o, "p", 2000.0), boundedNutrition(o, "c", 2000.0), boundedNutrition(o, "f", 2000.0), if (meal in MEALS) meal else "Pranzo")
     }
+}
+
+private fun validateAiEndpoint(endpoint: String) {
+    val url = try {
+        URL(endpoint)
+    } catch (e: java.net.MalformedURLException) {
+        error("Endpoint IA non valido.")
+    }
+    val localHost = url.host.lowercase() in setOf("localhost", "127.0.0.1", "::1", "[::1]")
+    if (url.userInfo != null || (url.protocol != "https" && !(url.protocol == "http" && localHost))) {
+        error("L'endpoint IA deve usare HTTPS (HTTP è consentito solo su localhost).")
+    }
+}
+
+private fun firstJsonObject(raw: String): JSONObject {
+    val start = raw.indexOf('{')
+    if (start < 0) error("Risposta non valida dal modello. Riprova.")
+    var depth = 0
+    var inString = false
+    var escaped = false
+    for (index in start until raw.length) {
+        val char = raw[index]
+        if (inString) {
+            when {
+                escaped -> escaped = false
+                char == '\\' -> escaped = true
+                char == '"' -> inString = false
+            }
+        } else {
+            when (char) {
+                '"' -> inString = true
+                '{' -> depth += 1
+                '}' -> {
+                    depth -= 1
+                    if (depth == 0) return JSONObject(raw.substring(start, index + 1))
+                }
+            }
+        }
+    }
+    error("Risposta non valida dal modello. Riprova.")
+}
+
+private fun boundedNutrition(item: JSONObject, field: String, maximum: Double): Double {
+    val raw = item.opt(field) ?: return 0.0
+    val number = when (raw) {
+        is Number -> raw.toDouble()
+        is String -> raw.replace(',', '.').toDoubleOrNull() ?: Double.NaN
+        else -> Double.NaN
+    }
+    if (!number.isFinite()) error("La risposta IA contiene valori nutrizionali non validi.")
+    return number.coerceIn(0.0, maximum)
 }
 
 class MainActivity : ComponentActivity() {
@@ -677,6 +799,13 @@ class MainActivity : ComponentActivity() {
             if (status != DownloadManager.STATUS_SUCCESSFUL) return
 
             val apkFile = java.io.File(Uri.parse(localUri).path ?: return)
+            val prefs = getSharedPreferences("cd", MODE_PRIVATE)
+            val release = prefs.getString("pendingUpdateSha256", null)
+            prefs.edit().remove("pendingUpdateSha256").apply()
+            if (release == null || !verifyApk(apkFile, release)) {
+                Toast.makeText(context, "APK non valido: hash o firma non corrispondenti.", Toast.LENGTH_LONG).show()
+                return
+            }
             val uri = FileProvider.getUriForFile(context, "app.deficit.fileprovider", apkFile)
             val install = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, "application/vnd.android.package-archive")
@@ -684,6 +813,8 @@ class MainActivity : ComponentActivity() {
             }
             if (packageManager.resolveActivity(install, PackageManager.MATCH_DEFAULT_ONLY) != null) {
                 startActivity(install)
+            } else {
+                Toast.makeText(context, "Nessun programma disponibile per installare l’APK.", Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -701,6 +832,7 @@ class MainActivity : ComponentActivity() {
         }
 
         val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        getSharedPreferences("cd", MODE_PRIVATE).edit().putString("pendingUpdateSha256", release.sha256).apply()
         val request = DownloadManager.Request(Uri.parse(release.apkUrl)).apply {
             setTitle("Aggiornamento CalorAI")
             setDescription("Download versione ${release.version}")
@@ -711,6 +843,47 @@ class MainActivity : ComponentActivity() {
             setDestinationInExternalFilesDir(this@MainActivity, Environment.DIRECTORY_DOWNLOADS, "CalorAI-${release.version}.apk")
         }
         pendingUpdateId = manager.enqueue(request)
+    }
+
+    private fun verifyApk(file: java.io.File, expectedSha256: String): Boolean {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buffer = ByteArray(8192)
+            while (true) {
+                val count = input.read(buffer)
+                if (count < 0) break
+                digest.update(buffer, 0, count)
+            }
+        }
+        val actualSha256 = digest.digest().joinToString("") { (it.toInt() and 0xff).toString(16).padStart(2, '0') }
+        if (!actualSha256.equals(expectedSha256, ignoreCase = true)) return false
+
+        val flags = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            PackageManager.GET_SIGNING_CERTIFICATES
+        } else {
+            @Suppress("DEPRECATION")
+            PackageManager.GET_SIGNATURES
+        }
+        val installed = packageManager.getPackageInfo(packageName, flags)
+        val candidate = packageManager.getPackageArchiveInfo(file.absolutePath, flags) ?: return false
+        if (candidate.packageName != packageName) return false
+        val installedSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            installed.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            installed.signatures
+        } ?: return false
+        val candidateSignatures = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            candidate.signingInfo?.apkContentsSigners
+        } else {
+            @Suppress("DEPRECATION")
+            candidate.signatures
+        } ?: return false
+        return installedSignatures.any { installedSignature ->
+            candidateSignatures.any { candidateSignature ->
+                installedSignature.toByteArray().contentEquals(candidateSignature.toByteArray())
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -774,7 +947,7 @@ fun App(sp: SharedPreferences) {
     var selectedMeal by remember { mutableStateOf("Pranzo") }
     var day by remember { mutableStateOf(LocalDate.now()) }
     var q by remember { mutableStateOf("") }
-    var msg by remember { mutableStateOf("") }
+    var msg by remember { mutableStateOf(sp.getString("credentialRecoveryWarning", "") ?: "") }
     var busy by remember { mutableStateOf(false) }
     var syncing by remember { mutableStateOf(false) }
     var dlg by remember { mutableStateOf(!sp.contains("model")) }
@@ -785,33 +958,70 @@ fun App(sp: SharedPreferences) {
     val scope = rememberCoroutineScope()
     val focus = LocalFocusManager.current
     var syncJob by remember { mutableStateOf<Job?>(null) }
+    var syncDebounceJob by remember { mutableStateOf<Job?>(null) }
+    var pendingSyncRequest by remember { mutableStateOf<SyncRequest?>(null) }
     val k = day.toString()
     val list = log[k].orEmpty()
+
+    LaunchedEffect(Unit) {
+        sp.edit().remove("credentialRecoveryWarning").apply()
+    }
+
+    fun executeSync(request: SyncRequest) {
+        if (syncing) {
+            pendingSyncRequest = request
+            return
+        }
+        syncing = true
+        syncJob = scope.launch {
+            try {
+                val res = syncWithGist(request.cfg, request.log, request.weights, request.deletedIds)
+                if (pendingSyncRequest == null) {
+                    saveCfg(context, sp, res.cfg)
+                    cfg = res.cfg
+                    log = res.log; saveLog(sp, res.log)
+                    weights = res.weights; saveWeights(sp, res.weights)
+                    deletedIds = res.deletedIds; saveDeleted(sp, res.deletedIds)
+                    if (request.showToast) msg = res.statusText
+                }
+            } catch (e: Exception) {
+                if (request.showToast || e is java.security.GeneralSecurityException) {
+                    msg = "Sync: ${e.message ?: "errore di rete"}"
+                }
+            } finally {
+                syncing = false
+                syncJob = null
+                val pending = pendingSyncRequest
+                pendingSyncRequest = null
+                if (pending != null) executeSync(pending)
+            }
+        }
+    }
 
     fun triggerSync(
         currentCfg: Cfg = cfg,
         currentLog: Map<String, List<Entry>> = log,
-        currentWeights: Map<String, Double> = weights,
+        currentWeights: Map<String, WeightRecord> = weights,
         currentDeleted: Set<Long> = deletedIds,
         showToastMsg: Boolean = false
     ) {
         if (currentCfg.ghToken.isBlank()) return
-        syncJob?.cancel()
-        syncJob = scope.launch {
-            if (!showToastMsg) delay(4000)
-            if (syncing) return@launch
-            syncing = true
-            try {
-                val res = syncWithGist(currentCfg, currentLog, currentWeights, currentDeleted)
-                cfg = res.cfg; saveCfg(context, sp, res.cfg)
-                log = res.log; saveLog(sp, res.log)
-                weights = res.weights; saveWeights(sp, res.weights)
-                deletedIds = res.deletedIds; saveDeleted(sp, res.deletedIds)
-                if (showToastMsg) msg = res.statusText
-            } catch (e: Exception) {
-                if (showToastMsg) msg = "Sync: ${e.message ?: "errore di rete"}"
+        val request = SyncRequest(currentCfg, currentLog, currentWeights, currentDeleted, showToastMsg)
+        if (syncing) {
+            pendingSyncRequest = request
+            return
+        }
+        if (showToastMsg) {
+            syncDebounceJob?.cancel()
+            syncDebounceJob = null
+            executeSync(request)
+        } else {
+            syncDebounceJob?.cancel()
+            syncDebounceJob = scope.launch {
+                delay(4000)
+                syncDebounceJob = null
+                executeSync(request)
             }
-            syncing = false
         }
     }
 
@@ -1110,7 +1320,7 @@ fun App(sp: SharedPreferences) {
     }
 
     if (weightDialog) {
-        var weightText by remember { mutableStateOf(fmtEdit(weights[k] ?: cfg.w)) }
+        var weightText by remember { mutableStateOf(fmtEdit(weights[k]?.value ?: cfg.w)) }
         AlertDialog(
             onDismissRequest = { weightDialog = false },
             title = { Text("Peso del $k") },
@@ -1119,13 +1329,20 @@ fun App(sp: SharedPreferences) {
                 TextButton(onClick = {
                     val value = weightText.replace(',', '.').toDoubleOrNull()
                     if (value != null) {
-                        val updatedWeights = weights + (k to value.coerceIn(30.0, 350.0))
+                        val clampedValue = value.coerceIn(30.0, 350.0)
+                        val updatedWeights = weights + (k to WeightRecord(clampedValue, System.currentTimeMillis()))
                         weights = updatedWeights
                         saveWeights(sp, updatedWeights)
                         if (k == LocalDate.now().toString()) {
-                            val updatedCfg = cfg.copy(w = value.coerceIn(30.0, 350.0), profileUpdatedAt = System.currentTimeMillis())
-                            cfg = updatedCfg
-                            saveCfg(context, sp, updatedCfg)
+                            if (cfg.w != clampedValue) {
+                                val updatedCfg = cfg.copy(w = clampedValue, profileUpdatedAt = System.currentTimeMillis())
+                                try {
+                                    saveCfg(context, sp, updatedCfg)
+                                    cfg = updatedCfg
+                                } catch (e: Exception) {
+                                    msg = "Salvataggio credenziali fallito: ${e.message ?: "errore Keychain"}"
+                                }
+                            }
                         }
                         triggerSync(currentWeights = updatedWeights)
                     }
@@ -1140,12 +1357,22 @@ fun App(sp: SharedPreferences) {
         SettingsDialog(
             c = cfg,
             onSave = { newCfg ->
-                val withTs = newCfg.copy(profileUpdatedAt = System.currentTimeMillis())
-                cfg = withTs
-                saveCfg(context, sp, withTs)
-                dlg = false
-                if (withTs.ghToken.isNotBlank()) {
-                    triggerSync(currentCfg = withTs, showToastMsg = true)
+                val profileChanged = newCfg.male != cfg.male ||
+                    newCfg.age != cfg.age ||
+                    newCfg.h != cfg.h ||
+                    newCfg.w != cfg.w ||
+                    newCfg.act != cfg.act ||
+                    newCfg.def != cfg.def
+                val withTs = newCfg.copy(profileUpdatedAt = if (profileChanged) System.currentTimeMillis() else cfg.profileUpdatedAt)
+                try {
+                    saveCfg(context, sp, withTs)
+                    cfg = withTs
+                    dlg = false
+                    if (withTs.ghToken.isNotBlank()) {
+                        triggerSync(currentCfg = withTs, showToastMsg = true)
+                    }
+                } catch (e: Exception) {
+                    msg = "Salvataggio credenziali fallito: ${e.message ?: "errore Keychain"}"
                 }
             },
             onClose = { dlg = false }

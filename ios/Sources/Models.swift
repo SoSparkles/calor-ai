@@ -92,8 +92,30 @@ struct TargetInfo {
     let clamped: Bool
 }
 
+struct WeightRecord: Codable, Equatable {
+    var value: Double
+    var updatedAt: Int64
+
+    init(value: Double, updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)) {
+        self.value = value
+        self.updatedAt = updatedAt
+    }
+
+    init(from decoder: Decoder) throws {
+        if let single = try? decoder.singleValueContainer(),
+           let legacyValue = try? single.decode(Double.self) {
+            value = legacyValue
+            updatedAt = 0
+            return
+        }
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        value = try container.decode(Double.self, forKey: .value)
+        updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
+    }
+}
+
 func nextEntryId(offset: Int = 0) -> Int64 {
-    Int64(Date().timeIntervalSince1970 * 1000.0) * 1000 + Int64(offset % 1000)
+    Int64.random(in: 1..<(1 << 53))
 }
 
 func calcTarget(_ c: Cfg) -> TargetInfo {
@@ -161,7 +183,7 @@ private struct SyncPayloadDTO: Codable {
     var profileUpdatedAt: Int64?
     var profile: SyncProfileDTO?
     var log: [String: [Entry]]?
-    var weights: [String: Double]?
+    var weights: [String: WeightRecord]?
     var deletedIds: [Int64]?
 }
 
@@ -180,37 +202,58 @@ final class LocalStorage {
         guard let data = UserDefaults.standard.data(forKey: cfgKey),
               let decoded = try? JSONDecoder().decode(Cfg.self, from: data) else {
             var defaults = Cfg()
-            defaults.key = KeychainService.load(account: "api_key")
-            defaults.ghToken = KeychainService.load(account: "github_pat")
+            do {
+                defaults.key = try KeychainService.load(account: "api_key")
+                defaults.ghToken = try KeychainService.load(account: "github_pat")
+            } catch {
+                credentialStorageError = error.localizedDescription
+            }
             return defaults
         }
         var cfg = decoded
-        let secureKey = KeychainService.load(account: "api_key")
-        let securePat = KeychainService.load(account: "github_pat")
+        let secureKey: String
+        let securePat: String
+        do {
+            secureKey = try KeychainService.load(account: "api_key")
+            securePat = try KeychainService.load(account: "github_pat")
+        } catch {
+            credentialStorageError = error.localizedDescription
+            return decoded
+        }
         cfg.key = secureKey.isEmpty ? decoded.key : secureKey
         cfg.ghToken = securePat.isEmpty ? decoded.ghToken : securePat
         if !decoded.key.isEmpty || !decoded.ghToken.isEmpty {
-            KeychainService.save(cfg.key, account: "api_key")
-            KeychainService.save(cfg.ghToken, account: "github_pat")
-            var clean = cfg
-            clean.key = ""
-            clean.ghToken = ""
-            if let data = try? JSONEncoder().encode(clean) {
-                UserDefaults.standard.set(data, forKey: cfgKey)
+            do {
+                try KeychainService.save(cfg.key, account: "api_key")
+                try KeychainService.save(cfg.ghToken, account: "github_pat")
+                var clean = cfg
+                clean.key = ""
+                clean.ghToken = ""
+                if let data = try? JSONEncoder().encode(clean) {
+                    UserDefaults.standard.set(data, forKey: cfgKey)
+                }
+            } catch {
+                credentialStorageError = error.localizedDescription
             }
         }
         return cfg
     }
 
-    static func saveCfg(_ cfg: Cfg) {
-        KeychainService.save(cfg.key, account: "api_key")
-        KeychainService.save(cfg.ghToken, account: "github_pat")
+    private static var credentialStorageError: String?
+
+    static func consumeCredentialStorageError() -> String? {
+        defer { credentialStorageError = nil }
+        return credentialStorageError
+    }
+
+    static func saveCfg(_ cfg: Cfg) throws {
+        try KeychainService.save(cfg.key, account: "api_key")
+        try KeychainService.save(cfg.ghToken, account: "github_pat")
         var stored = cfg
         stored.key = ""
         stored.ghToken = ""
-        if let data = try? JSONEncoder().encode(stored) {
-            UserDefaults.standard.set(data, forKey: cfgKey)
-        }
+        let data = try JSONEncoder().encode(stored)
+        UserDefaults.standard.set(data, forKey: cfgKey)
     }
 
     static func loadLog() -> [String: [Entry]] {
@@ -228,15 +271,15 @@ final class LocalStorage {
         }
     }
 
-    static func loadWeights() -> [String: Double] {
+    static func loadWeights() -> [String: WeightRecord] {
         guard let data = UserDefaults.standard.data(forKey: weightsKey),
-              let decoded = try? JSONDecoder().decode([String: Double].self, from: data) else {
+              let decoded = try? JSONDecoder().decode([String: WeightRecord].self, from: data) else {
             return [:]
         }
         return decoded
     }
 
-    static func saveWeights(_ weights: [String: Double]) {
+    static func saveWeights(_ weights: [String: WeightRecord]) {
         if let data = try? JSONEncoder().encode(weights) {
             UserDefaults.standard.set(data, forKey: weightsKey)
         }
@@ -259,43 +302,42 @@ final class LocalStorage {
 }
 
 enum GistSyncService {
+    private struct GitHubResponse {
+        let status: Int
+        let data: Data
+        let etag: String?
+    }
+
     static func sync(
         cfg: Cfg,
         localLog: [String: [Entry]],
-        localWeights: [String: Double],
+        localWeights: [String: WeightRecord],
         localDeleted: Set<Int64>
-    ) async throws -> (Cfg, [String: [Entry]], [String: Double], Set<Int64>, String) {
+    ) async throws -> (Cfg, [String: [Entry]], [String: WeightRecord], Set<Int64>, String) {
         let token = cfg.ghToken.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !token.isEmpty else { throw SyncError(message: "Token GitHub mancante") }
 
         var activeGistId = cfg.gistId.trimmingCharacters(in: .whitespacesAndNewlines)
-        var remoteContent: String?
 
         if !activeGistId.isEmpty {
-            let (code, data) = try await githubRequest(url: "https://api.github.com/gists/\(activeGistId)", method: "GET", token: token)
-            if code == 200 {
-                remoteContent = extractSyncContent(from: data)
-            } else if code == 404 {
+            let response = try await githubRequest(url: "https://api.github.com/gists/\(activeGistId)", method: "GET", token: token)
+            if response.status == 404 {
                 activeGistId = ""
-            } else {
-                throw SyncError(message: "Errore Gist (\(code))")
+            } else if response.status != 200 {
+                throw SyncError(message: "Errore Gist (\(response.status))")
             }
         }
 
         if activeGistId.isEmpty {
-            let (listCode, listData) = try await githubRequest(url: "https://api.github.com/gists?per_page=50", method: "GET", token: token)
-            guard (200...299).contains(listCode) else {
-                throw SyncError(message: "Token GitHub non valido (\(listCode))")
+            let response = try await githubRequest(url: "https://api.github.com/gists?per_page=50", method: "GET", token: token)
+            guard (200...299).contains(response.status) else {
+                throw SyncError(message: "Token GitHub non valido (\(response.status))")
             }
-            if let arr = try? JSONSerialization.jsonObject(with: listData) as? [[String: Any]] {
+            if let arr = try? JSONSerialization.jsonObject(with: response.data) as? [[String: Any]] {
                 for g in arr {
                     if let files = g["files"] as? [String: Any], files[SYNC_FILENAME] != nil,
                        let foundId = g["id"] as? String {
                         activeGistId = foundId
-                        let (gCode, gData) = try await githubRequest(url: "https://api.github.com/gists/\(foundId)", method: "GET", token: token)
-                        if gCode == 200 {
-                            remoteContent = extractSyncContent(from: gData)
-                        }
                         break
                     }
                 }
@@ -310,85 +352,94 @@ enum GistSyncService {
                 "files": [SYNC_FILENAME: ["content": payloadStr]]
             ]
             let bodyData = try JSONSerialization.data(withJSONObject: bodyObj)
-            let (createCode, createData) = try await githubRequest(url: "https://api.github.com/gists", method: "POST", token: token, body: bodyData)
-            guard (200...299).contains(createCode),
-                  let json = try? JSONSerialization.jsonObject(with: createData) as? [String: Any],
+            let response = try await githubRequest(url: "https://api.github.com/gists", method: "POST", token: token, body: bodyData)
+            guard (200...299).contains(response.status),
+                  let json = try? JSONSerialization.jsonObject(with: response.data) as? [String: Any],
                   let newId = json["id"] as? String else {
-                throw SyncError(message: "Creazione Gist fallita (\(createCode))")
+                throw SyncError(message: "Creazione Gist fallita (\(response.status))")
             }
             var updatedCfg = cfg
             updatedCfg.gistId = newId
             return (updatedCfg, localLog, localWeights, localDeleted, "Gist creato & sincronizzato")
         }
 
-        var mergedCfg = cfg
-        mergedCfg.gistId = activeGistId
-        var mergedDeleted = localDeleted
-        var remoteLog: [String: [Entry]] = [:]
-        var remoteWeights: [String: Double] = [:]
+        for _ in 0..<3 {
+            let current = try await githubRequest(url: "https://api.github.com/gists/\(activeGistId)", method: "GET", token: token)
+            guard current.status == 200 else {
+                throw SyncError(message: "Lettura Gist fallita (\(current.status))")
+            }
+            guard let etag = current.etag, !etag.isEmpty else {
+                throw SyncError(message: "GitHub non ha restituito l’ETag del Gist; sync interrotto per proteggere i dati.")
+            }
+            let content = try await extractSyncContent(from: current.data, token: token)
+            guard let contentData = content.data(using: .utf8) else {
+                throw SyncError(message: "Contenuto Gist non leggibile.")
+            }
+            let remote = try JSONDecoder().decode(SyncPayloadDTO.self, from: contentData)
+            guard remote.version != nil || remote.profile != nil || remote.log != nil || remote.weights != nil || remote.deletedIds != nil else {
+                throw SyncError(message: "Formato Gist non riconosciuto; sync interrotto per proteggere lo storico.")
+            }
 
-        if let content = remoteContent, let cData = content.data(using: .utf8),
-           let rDto = try? JSONDecoder().decode(SyncPayloadDTO.self, from: cData) {
-            if let rDel = rDto.deletedIds {
-                mergedDeleted.formUnion(rDel)
+            var mergedCfg = cfg
+            mergedCfg.gistId = activeGistId
+            var mergedDeleted = localDeleted
+            mergedDeleted.formUnion(remote.deletedIds ?? [])
+            if let profile = remote.profile, (remote.profileUpdatedAt ?? 0) > mergedCfg.profileUpdatedAt {
+                mergedCfg.male = profile.male
+                mergedCfg.age = profile.age
+                mergedCfg.h = profile.h
+                mergedCfg.w = profile.w
+                mergedCfg.act = profile.act
+                mergedCfg.def = profile.def
+                mergedCfg.profileUpdatedAt = remote.profileUpdatedAt ?? mergedCfg.profileUpdatedAt
             }
-            if let rProf = rDto.profile, (rDto.profileUpdatedAt ?? 0) > mergedCfg.profileUpdatedAt {
-                mergedCfg.male = rProf.male
-                mergedCfg.age = rProf.age
-                mergedCfg.h = rProf.h
-                mergedCfg.w = rProf.w
-                mergedCfg.act = rProf.act
-                mergedCfg.def = rProf.def
-                mergedCfg.profileUpdatedAt = rDto.profileUpdatedAt ?? mergedCfg.profileUpdatedAt
-            }
-            remoteLog = rDto.log ?? [:]
-            remoteWeights = rDto.weights ?? [:]
-        }
-
-        let allDays = Set(localLog.keys).union(remoteLog.keys)
-        var mergedLog: [String: [Entry]] = [:]
-        for day in allDays {
-            var orderedIds: [Int64] = []
-            var byId: [Int64: Entry] = [:]
-            for item in (remoteLog[day] ?? []) where !mergedDeleted.contains(item.id) {
-                if byId[item.id] == nil { orderedIds.append(item.id) }
-                byId[item.id] = item
-            }
-            for item in (localLog[day] ?? []) where !mergedDeleted.contains(item.id) {
-                if byId[item.id] == nil { orderedIds.append(item.id) }
-                if let existing = byId[item.id], item.updatedAt < existing.updatedAt {
-                    continue
+            let remoteLog = remote.log ?? [:]
+            var mergedLog: [String: [Entry]] = [:]
+            for day in Set(localLog.keys).union(remoteLog.keys) {
+                var orderedIds: [Int64] = []
+                var byId: [Int64: Entry] = [:]
+                for item in (remoteLog[day] ?? []) where !mergedDeleted.contains(item.id) {
+                    if byId[item.id] == nil { orderedIds.append(item.id) }
+                    byId[item.id] = item
                 }
-                byId[item.id] = item
+                for item in (localLog[day] ?? []) where !mergedDeleted.contains(item.id) {
+                    if byId[item.id] == nil { orderedIds.append(item.id) }
+                    if let existing = byId[item.id], item.updatedAt < existing.updatedAt { continue }
+                    byId[item.id] = item
+                }
+                let dayList = orderedIds.compactMap { byId[$0] }
+                if !dayList.isEmpty { mergedLog[day] = dayList }
             }
-            let dayList = orderedIds.compactMap { byId[$0] }
-            if !dayList.isEmpty {
-                mergedLog[day] = dayList
+
+            var mergedWeights = remote.weights ?? [:]
+            for (day, local) in localWeights {
+                if let existing = mergedWeights[day], existing.updatedAt > local.updatedAt { continue }
+                mergedWeights[day] = local
             }
-        }
 
-        var mergedWeights = remoteWeights
-        for (k, v) in localWeights {
-            mergedWeights[k] = v
+            let trimmedDeleted = Set(Array(mergedDeleted).suffix(500))
+            let finalPayload = try encodePayload(cfg: mergedCfg, log: mergedLog, weights: mergedWeights, deleted: trimmedDeleted)
+            let patchObj: [String: Any] = ["files": [SYNC_FILENAME: ["content": finalPayload]]]
+            let patchData = try JSONSerialization.data(withJSONObject: patchObj)
+            let patch = try await githubRequest(
+                url: "https://api.github.com/gists/\(activeGistId)",
+                method: "PATCH",
+                token: token,
+                body: patchData,
+                ifMatch: etag
+            )
+            if patch.status == 412 { continue }
+            guard (200...299).contains(patch.status) else {
+                throw SyncError(message: "Aggiornamento Gist fallito (\(patch.status))")
+            }
+            let tf = DateFormatter()
+            tf.dateFormat = "HH:mm"
+            return (mergedCfg, mergedLog, mergedWeights, trimmedDeleted, "Sincronizzato alle \(tf.string(from: Date()))")
         }
-
-        let trimmedDeleted = Set(Array(mergedDeleted).suffix(500))
-        let finalPayload = try encodePayload(cfg: mergedCfg, log: mergedLog, weights: mergedWeights, deleted: trimmedDeleted)
-        let patchObj: [String: Any] = [
-            "files": [SYNC_FILENAME: ["content": finalPayload]]
-        ]
-        let patchData = try JSONSerialization.data(withJSONObject: patchObj)
-        let (patchCode, _) = try await githubRequest(url: "https://api.github.com/gists/\(activeGistId)", method: "PATCH", token: token, body: patchData)
-        guard (200...299).contains(patchCode) else {
-            throw SyncError(message: "Aggiornamento Gist fallito (\(patchCode))")
-        }
-
-        let tf = DateFormatter()
-        tf.dateFormat = "HH:mm"
-        return (mergedCfg, mergedLog, mergedWeights, trimmedDeleted, "Sincronizzato alle \(tf.string(from: Date()))")
+        throw SyncError(message: "Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.")
     }
 
-    private static func githubRequest(url: String, method: String, token: String, body: Data? = nil) async throws -> (Int, Data) {
+    private static func githubRequest(url: String, method: String, token: String, body: Data? = nil, ifMatch: String? = nil) async throws -> GitHubResponse {
         guard let reqUrl = URL(string: url) else { throw SyncError(message: "URL non valido") }
         var req = URLRequest(url: reqUrl)
         req.httpMethod = method
@@ -396,25 +447,45 @@ enum GistSyncService {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        if let ifMatch { req.setValue(ifMatch, forHTTPHeaderField: "If-Match") }
         if let body = body {
             req.httpBody = body
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await URLSession.shared.data(for: req)
-        let code = (response as? HTTPURLResponse)?.statusCode ?? 0
-        return (code, data)
+        let httpResponse = response as? HTTPURLResponse
+        return GitHubResponse(status: httpResponse?.statusCode ?? 0, data: data, etag: httpResponse?.value(forHTTPHeaderField: "ETag"))
     }
 
-    private static func extractSyncContent(from data: Data) -> String? {
+    private static func extractSyncContent(from data: Data, token: String) async throws -> String {
         guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let files = root["files"] as? [String: Any],
               let target = files[SYNC_FILENAME] as? [String: Any] else {
-            return nil
+            throw SyncError(message: "Il Gist non contiene il file di sincronizzazione; nessun dato è stato modificato.")
         }
-        return target["content"] as? String
+        if target["truncated"] as? Bool == true {
+            guard let rawURLString = target["raw_url"] as? String,
+                  let rawURL = URL(string: rawURLString),
+                  rawURL.scheme == "https",
+                  rawURL.host?.lowercased() == "gist.githubusercontent.com" else {
+                throw SyncError(message: "URL Gist raw non valido; sync interrotto per proteggere lo storico.")
+            }
+            var request = URLRequest(url: rawURL)
+            request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+            let (rawData, response) = try await URLSession.shared.data(for: request)
+            guard (response as? HTTPURLResponse)?.statusCode == 200,
+                  let content = String(data: rawData, encoding: .utf8) else {
+                throw SyncError(message: "Download del contenuto Gist completo fallito.")
+            }
+            return content
+        }
+        guard let content = target["content"] as? String else {
+            throw SyncError(message: "Contenuto Gist mancante o illeggibile.")
+        }
+        return content
     }
 
-    private static func encodePayload(cfg: Cfg, log: [String: [Entry]], weights: [String: Double], deleted: Set<Int64>) throws -> String {
+    private static func encodePayload(cfg: Cfg, log: [String: [Entry]], weights: [String: WeightRecord], deleted: Set<Int64>) throws -> String {
         let dto = SyncPayloadDTO(
             version: 2,
             updatedAt: Int64(Date().timeIntervalSince1970 * 1000.0),

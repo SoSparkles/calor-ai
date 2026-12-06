@@ -92,6 +92,12 @@ enum AiService {
         guard let url = URL(string: endpointStr) else {
             throw SyncError(message: "Endpoint IA non valido.")
         }
+        let localHosts: Set<String> = ["localhost", "127.0.0.1", "::1", "[::1]"]
+        guard url.user == nil,
+              url.password == nil,
+              url.scheme == "https" || (url.scheme == "http" && localHosts.contains(url.host?.lowercased() ?? "")) else {
+            throw SyncError(message: "L’endpoint IA deve usare HTTPS (HTTP è consentito solo su localhost).")
+        }
 
         func sendRequest(useJsonFormat: Bool) async throws -> (Int, Data) {
             var body: [String: Any] = [
@@ -133,16 +139,8 @@ enum AiService {
               let choices = root["choices"] as? [[String: Any]],
               let message = choices.first?["message"] as? [String: Any],
               let rawContent = message["content"] as? String,
-              let startIdx = rawContent.firstIndex(of: "{"),
-              let endIdx = rawContent.lastIndex(of: "}"),
-              startIdx < endIdx else {
+              let parsed = firstJSONObject(in: rawContent) else {
             throw SyncError(message: "Risposta IA non valida. Riprova.")
-        }
-
-        let jsonSlice = String(rawContent[startIdx...endIdx])
-        guard let sliceData = jsonSlice.data(using: .utf8),
-              let parsed = try? JSONSerialization.jsonObject(with: sliceData) as? [String: Any] else {
-            throw SyncError(message: "Formato JSON non valido. Riprova.")
         }
 
         let rawItems: [[String: Any]]
@@ -159,24 +157,67 @@ enum AiService {
         }
 
         let validMeal = MEALS.contains(meal) ? meal : "Pranzo"
-        return rawItems.enumerated().map { idx, obj in
+        return try rawItems.enumerated().map { idx, obj in
             let name = (obj["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "Alimento"
             return Entry(
                 id: nextEntryId(offset: idx),
                 name: String((name.isEmpty ? "Alimento" : name).prefix(80)),
-                kcal: max(0.0, doubleVal(obj["kcal"])),
-                p: max(0.0, doubleVal(obj["p"])),
-                c: max(0.0, doubleVal(obj["c"])),
-                f: max(0.0, doubleVal(obj["f"])),
+                kcal: try boundedNutrition(obj["kcal"], maximum: 20000),
+                p: try boundedNutrition(obj["p"], maximum: 2000),
+                c: try boundedNutrition(obj["c"], maximum: 2000),
+                f: try boundedNutrition(obj["f"], maximum: 2000),
                 meal: validMeal
             )
         }
     }
 
+    private static func firstJSONObject(in raw: String) -> [String: Any]? {
+        let characters = Array(raw)
+        guard let start = characters.firstIndex(of: "{") else { return nil }
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for index in start..<characters.count {
+            let character = characters[index]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if character == "\\" {
+                    escaped = true
+                } else if character == "\"" {
+                    inString = false
+                }
+                continue
+            }
+            if character == "\"" {
+                inString = true
+            } else if character == "{" {
+                depth += 1
+            } else if character == "}" {
+                depth -= 1
+                if depth == 0 {
+                    let json = String(characters[start...index])
+                    guard let data = json.data(using: .utf8) else { return nil }
+                    return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                }
+            }
+        }
+        return nil
+    }
+
+    private static func boundedNutrition(_ value: Any?, maximum: Double) throws -> Double {
+        let number = doubleVal(value)
+        guard number.isFinite else {
+            throw SyncError(message: "La risposta IA contiene valori nutrizionali non validi.")
+        }
+        return min(maximum, max(0, number))
+    }
+
     private static func doubleVal(_ any: Any?) -> Double {
+        guard let any else { return 0.0 }
         if let d = any as? Double { return d }
         if let i = any as? Int { return Double(i) }
-        if let s = any as? String { return Double(s.replacingOccurrences(of: ",", with: ".")) ?? 0.0 }
-        return 0.0
+        if let s = any as? String { return Double(s.replacingOccurrences(of: ",", with: ".")) ?? .nan }
+        return .nan
     }
 }

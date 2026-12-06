@@ -30,7 +30,15 @@ export function loadLocalState() {
   });
 
   try {
-    weights = JSON.parse(localStorage.getItem('calorai_weights') || '{}') || {};
+    const rawWeights = JSON.parse(localStorage.getItem('calorai_weights') || '{}') || {};
+    weights = Object.fromEntries(
+      Object.entries(rawWeights).map(([day, raw]) => [
+        day,
+        typeof raw === 'number'
+          ? { value: raw, updatedAt: 0 }
+          : { value: Number(raw?.value), updatedAt: Number(raw?.updatedAt) || 0 }
+      ]).filter(([, weight]) => Number.isFinite(weight.value))
+    );
   } catch {
     weights = {};
   }
@@ -46,10 +54,17 @@ export function loadLocalState() {
 
 export function saveLocalState({ cfg, log, weights, deletedIds }) {
   const storedCfg = { ...cfg, key: '', ghToken: '' };
-  localStorage.setItem('calorai_cfg', JSON.stringify(storedCfg));
-  localStorage.setItem('calorai_log', JSON.stringify(log));
-  localStorage.setItem('calorai_weights', JSON.stringify(weights));
-  localStorage.setItem('calorai_del', JSON.stringify([...deletedIds].slice(-500)));
+  try {
+    localStorage.setItem('calorai_cfg', JSON.stringify(storedCfg));
+    localStorage.setItem('calorai_log', JSON.stringify(log));
+    localStorage.setItem('calorai_weights', JSON.stringify(weights));
+    localStorage.setItem('calorai_del', JSON.stringify([...deletedIds].slice(-500)));
+  } catch (error) {
+    if (error?.name === 'QuotaExceededError' || error?.code === 22 || error?.code === 1014) {
+      throw new Error('Spazio locale esaurito: esporta o elimina parte dello storico prima di continuare.');
+    }
+    throw error;
+  }
 }
 
 function buildSyncPayload({ cfg, log, weights, deletedIds }) {
@@ -94,13 +109,11 @@ export async function syncWithGitHub(currentState, onStatus) {
   };
 
   let gistId = (currentState.cfg.gistId || '').trim();
-  let remoteContent = null;
 
   if (gistId) {
     const res = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
     if (res.ok) {
-      const data = await res.json();
-      remoteContent = data.files?.[SYNC_FILENAME]?.content || null;
+      await res.json();
     } else if (res.status === 404) {
       gistId = '';
     } else {
@@ -115,11 +128,6 @@ export async function syncWithGitHub(currentState, onStatus) {
     const found = Array.isArray(gists) ? gists.find(g => g.files && g.files[SYNC_FILENAME]) : null;
     if (found) {
       gistId = found.id;
-      const gRes = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
-      if (gRes.ok) {
-        const gData = await gRes.json();
-        remoteContent = gData.files?.[SYNC_FILENAME]?.content || null;
-      }
     }
   }
 
@@ -145,69 +153,142 @@ export async function syncWithGitHub(currentState, onStatus) {
     return nextState;
   }
 
-  let mergedCfg = { ...currentState.cfg, gistId };
-  const mergedDeleted = new Set(currentState.deletedIds);
-  let mergedLog = { ...currentState.log };
-  let mergedWeights = { ...currentState.weights };
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const remoteRes = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+    if (!remoteRes.ok) throw new Error(`Lettura Gist fallita (${remoteRes.status})`);
+    const etag = remoteRes.headers.get('ETag');
+    if (!etag) throw new Error('GitHub non ha restituito l’ETag del Gist; sincronizzazione interrotta per proteggere i dati.');
+    const remoteContent = await readGistContent(remoteRes, headers);
+    const remote = parseRemoteContent(remoteContent);
+    const merged = mergeSyncState(currentState, gistId, remote);
+    const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'If-Match': etag },
+      body: JSON.stringify({
+        files: { [SYNC_FILENAME]: { content: buildSyncPayload(merged) } }
+      })
+    });
+    if (patchRes.status === 412) continue;
+    if (!patchRes.ok) throw new Error(`Aggiornamento Gist fallito (${patchRes.status})`);
+    saveLocalState(merged);
+    const nowTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+    onStatus('ok', `Sincronizzato alle ${nowTime}`);
+    return merged;
+  }
+  throw new Error('Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.');
+}
 
-  if (remoteContent) {
+async function readGistContent(response, headers) {
+  const data = await response.json();
+  const file = data.files?.[SYNC_FILENAME];
+  if (!file) throw new Error('Il Gist non contiene il file di sincronizzazione: nessun dato è stato modificato.');
+  if (file.truncated === true) {
+    let rawUrl;
     try {
-      const rJson = JSON.parse(remoteContent);
-      (rJson.deletedIds || []).forEach(id => mergedDeleted.add(id));
-
-      if (rJson.profile && (rJson.profileUpdatedAt || 0) > (mergedCfg.profileUpdatedAt || 0)) {
-        mergedCfg = {
-          ...mergedCfg,
-          ...rJson.profile,
-          profileUpdatedAt: rJson.profileUpdatedAt
-        };
-      }
-
-      const rLog = rJson.log || {};
-      const allDays = new Set([...Object.keys(currentState.log), ...Object.keys(rLog)]);
-      const nextLog = {};
-      allDays.forEach(day => {
-        const byId = new Map();
-        (rLog[day] || []).forEach(e => {
-          if (!mergedDeleted.has(e.id)) {
-            byId.set(e.id, { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo', updatedAt: Number(e.updatedAt) || 0 });
-          }
-        });
-        (currentState.log[day] || []).forEach(e => {
-          if (!mergedDeleted.has(e.id)) {
-            const local = { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo', updatedAt: Number(e.updatedAt) || 0 };
-            const existing = byId.get(e.id);
-            if (!existing || local.updatedAt >= existing.updatedAt) byId.set(e.id, local);
-          }
-        });
-        if (byId.size > 0) nextLog[day] = Array.from(byId.values());
-      });
-      mergedLog = nextLog;
-      mergedWeights = { ...(rJson.weights || {}), ...(currentState.weights || {}) };
+      rawUrl = new URL(file.raw_url);
     } catch {
-      // Se il contenuto remoto non e' un JSON valido, prosegue preservando i dati locali
+      throw new Error('URL del Gist raw non valido; sincronizzazione interrotta per proteggere i dati.');
+    }
+    if (rawUrl.protocol !== 'https:' || rawUrl.hostname !== 'gist.githubusercontent.com') {
+      throw new Error('Origine del Gist raw non attendibile; sincronizzazione interrotta.');
+    }
+    const rawResponse = await fetch(rawUrl, { headers: { Authorization: headers.Authorization } });
+    if (!rawResponse.ok) throw new Error(`Download del Gist completo fallito (${rawResponse.status})`);
+    return rawResponse.text();
+  }
+  if (typeof file.content !== 'string') throw new Error('Il Gist non contiene contenuto leggibile.');
+  return file.content;
+}
+
+function parseRemoteContent(content) {
+  let remote;
+  try {
+    remote = JSON.parse(content);
+  } catch {
+    throw new Error('Il JSON remoto del Gist non è valido: sync interrotto per evitare la perdita dello storico.');
+  }
+  if (!remote || typeof remote !== 'object' || Array.isArray(remote) ||
+      (remote.log !== undefined && (!remote.log || typeof remote.log !== 'object' || Array.isArray(remote.log))) ||
+      (remote.weights !== undefined && (!remote.weights || typeof remote.weights !== 'object' || Array.isArray(remote.weights)))) {
+    throw new Error('Formato del Gist non riconosciuto: sync interrotto per proteggere lo storico.');
+  }
+  return remote;
+}
+
+function mergeSyncState(currentState, gistId, remote) {
+  let cfg = { ...currentState.cfg, gistId };
+  const deletedIds = new Set(currentState.deletedIds);
+  (remote.deletedIds || []).forEach(id => deletedIds.add(id));
+  if (remote.profile) {
+    const profile = validateProfile(remote.profile);
+    const profileUpdatedAt = Number(remote.profileUpdatedAt);
+    if (!Number.isFinite(profileUpdatedAt) || profileUpdatedAt < 0) {
+      throw new Error('Timestamp del profilo remoto non valido; sync interrotto per proteggere i dati.');
+    }
+    if (profileUpdatedAt > (cfg.profileUpdatedAt || 0)) {
+      cfg = { ...cfg, ...profile, profileUpdatedAt };
     }
   }
 
-  const mergedState = {
-    cfg: mergedCfg,
-    log: mergedLog,
-    weights: mergedWeights,
-    deletedIds: new Set([...mergedDeleted].slice(-500))
-  };
-
-  saveLocalState(mergedState);
-
-  const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
-    method: 'PATCH',
-    headers,
-    body: JSON.stringify({
-      files: { [SYNC_FILENAME]: { content: buildSyncPayload(mergedState) } }
-    })
+  const remoteLog = remote.log || {};
+  const allDays = new Set([...Object.keys(currentState.log), ...Object.keys(remoteLog)]);
+  const log = {};
+  allDays.forEach(day => {
+    const byId = new Map();
+    (remoteLog[day] || []).forEach(entry => {
+      if (!deletedIds.has(entry.id)) {
+        byId.set(entry.id, { ...entry, meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo', updatedAt: Number(entry.updatedAt) || 0 });
+      }
+    });
+    (currentState.log[day] || []).forEach(entry => {
+      if (!deletedIds.has(entry.id)) {
+        const local = { ...entry, meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo', updatedAt: Number(entry.updatedAt) || 0 };
+        const existing = byId.get(entry.id);
+        if (!existing || local.updatedAt >= existing.updatedAt) byId.set(entry.id, local);
+      }
+    });
+    if (byId.size) log[day] = [...byId.values()];
   });
-  if (!patchRes.ok) throw new Error(`Aggiornamento Gist fallito (${patchRes.status})`);
 
-  const nowTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-  onStatus('ok', `Sincronizzato alle ${nowTime}`);
-  return mergedState;
+  const weights = {};
+  for (const [day, value] of Object.entries(remote.weights || {})) {
+    weights[day] = normalizeWeight(value);
+  }
+  for (const [day, value] of Object.entries(currentState.weights || {})) {
+    const local = normalizeWeight(value);
+    const existing = weights[day];
+    if (!existing || local.updatedAt >= existing.updatedAt) weights[day] = local;
+  }
+
+  return { cfg, log, weights, deletedIds: new Set([...deletedIds].slice(-500)) };
+}
+
+function normalizeWeight(value) {
+  const weight = typeof value === 'number'
+    ? { value, updatedAt: 0 }
+    : { value: Number(value?.value), updatedAt: Number(value?.updatedAt) || 0 };
+  if (!Number.isFinite(weight.value) || weight.value < 30 || weight.value > 350) {
+    throw new Error('Il Gist contiene una pesata non valida; sync interrotto per proteggere lo storico.');
+  }
+  return weight;
+}
+
+function validateProfile(profile) {
+  const normalized = {
+    male: profile.male,
+    age: Number(profile.age),
+    h: Number(profile.h),
+    w: Number(profile.w),
+    act: Number(profile.act),
+    def: Number(profile.def)
+  };
+  if (typeof normalized.male !== 'boolean' ||
+      !Number.isInteger(normalized.age) || normalized.age < 10 || normalized.age > 120 ||
+      !Number.isInteger(normalized.h) || normalized.h < 100 || normalized.h > 250 ||
+      !Number.isFinite(normalized.w) || normalized.w < 30 || normalized.w > 350 ||
+      !Number.isFinite(normalized.act) || normalized.act < 1 || normalized.act > 3 ||
+      !Number.isInteger(normalized.def) || normalized.def < 0 || normalized.def > 2500) {
+    throw new Error('Il profilo remoto non è valido; sync interrotto per proteggere i dati.');
+  }
+  return normalized;
 }

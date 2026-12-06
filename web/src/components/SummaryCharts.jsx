@@ -114,11 +114,13 @@ export function HistoryCharts({
     for (let i = range - 1; i >= 0; i--) {
       const dStr = shiftDate(today, -i);
       if (weights[dStr] !== undefined) {
-        points.push({ date: dStr, w: Number(weights[dStr]), idx: range - 1 - i });
+        const weight = weights[dStr];
+        points.push({ date: dStr, w: Number(typeof weight === 'object' ? weight.value : weight), idx: range - 1 - i });
       }
     }
 
-    const currentW = weights[currentDate] ?? fallbackWeight;
+    const currentRecord = weights[currentDate];
+    const currentW = (typeof currentRecord === 'object' ? currentRecord.value : currentRecord) ?? fallbackWeight;
     if (points.length === 0) {
       return {
         points,
