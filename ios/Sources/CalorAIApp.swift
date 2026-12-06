@@ -1,5 +1,7 @@
 import SwiftUI
 import PhotosUI
+import Foundation
+import UIKit
 
 @main
 struct CalorAIApp: App {
@@ -9,6 +11,17 @@ struct CalorAIApp: App {
                 .preferredColorScheme(.dark)
         }
     }
+}
+
+struct IOSUpdateAlert: Identifiable {
+    let id = UUID()
+    let version: String
+    let url: URL
+}
+
+private struct GitHubRelease: Decodable {
+    let tag_name: String
+    let html_url: String
 }
 
 struct ContentView: View {
@@ -33,6 +46,7 @@ struct ContentView: View {
 
     @State private var selectedPhotoItem: PhotosPickerItem? = nil
     @State private var cameraOpen: Bool = false
+    @State private var updateAlert: IOSUpdateAlert? = nil
 
     private var targetInfo: TargetInfo { calcTarget(cfg) }
 
@@ -70,6 +84,20 @@ struct ContentView: View {
             if !cfg.ghToken.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 await runSync(manual: false)
             }
+            await checkForIOSUpdate()
+        }
+        .alert(item: $updateAlert) { update in
+            Alert(
+                title: Text("Aggiornamento disponibile"),
+                message: Text("È disponibile CalorAI \(update.version). Apri la release per i dettagli di aggiornamento."),
+                primaryButton: .default(Text("Apri release")) {
+                    UserDefaults.standard.set(update.version, forKey: "lastSeenAvailableVersion")
+                    UIApplication.shared.open(update.url)
+                },
+                secondaryButton: .cancel(Text("Più tardi")) {
+                    UserDefaults.standard.set(update.version, forKey: "lastSeenAvailableVersion")
+                }
+            )
         }
         .onChange(of: selectedPhotoItem) { newItem in
             guard let item = newItem else { return }
@@ -573,6 +601,38 @@ struct ContentView: View {
         LocalStorage.saveLog(log)
         LocalStorage.saveDeleted(deletedIds)
         Task { await runSync(manual: false) }
+    }
+
+    private func checkForIOSUpdate() async {
+        guard let url = URL(string: "https://api.github.com/repos/SoSparkles/calor-ai/releases/latest") else { return }
+        var request = URLRequest(url: url)
+        request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
+        request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
+        request.setValue("CalorAI-iOS", forHTTPHeaderField: "User-Agent")
+
+        do {
+            let (data, response) = try await URLSession.shared.data(for: request)
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
+            let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
+            let latest = release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            let current = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
+            guard isIOSVersion(latest, newerThan: current), let releaseUrl = URL(string: release.html_url) else { return }
+            if UserDefaults.standard.string(forKey: "lastSeenAvailableVersion") == latest { return }
+            updateAlert = IOSUpdateAlert(version: latest, url: releaseUrl)
+        } catch {
+            return
+        }
+    }
+
+    private func isIOSVersion(_ latest: String, newerThan current: String) -> Bool {
+        let c = current.split(separator: ".").map { Int($0) ?? 0 }
+        let l = latest.split(separator: ".").map { Int($0) ?? 0 }
+        for i in 0..<3 {
+            let cv = i < c.count ? c[i] : 0
+            let lv = i < l.count ? l[i] : 0
+            if lv != cv { return lv > cv }
+        }
+        return false
     }
 
     private func runSync(manual: Bool) async {

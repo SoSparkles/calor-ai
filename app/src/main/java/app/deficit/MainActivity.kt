@@ -1,12 +1,22 @@
 package app.deficit
 
+import android.app.DownloadManager
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Environment
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.core.content.FileProvider
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -28,6 +38,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
@@ -86,8 +97,49 @@ data class Cfg(
 data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double)
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
 data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val deletedIds: Set<Long>, val statusText: String)
+data class AndroidRelease(val version: String, val apkUrl: String, val releaseUrl: String)
 
 fun nextId(offset: Int = 0): Long = System.currentTimeMillis() * 1000L + (offset % 1000)
+
+fun fetchLatestAndroidRelease(): AndroidRelease? = runCatching {
+    val connection = URL("https://api.github.com/repos/SoSparkles/calor-ai/releases/latest").openConnection() as HttpURLConnection
+    connection.requestMethod = "GET"
+    connection.setRequestProperty("Accept", "application/vnd.github+json")
+    connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+    connection.setRequestProperty("User-Agent", "CalorAI-Android")
+    connection.connectTimeout = 15_000
+    connection.readTimeout = 15_000
+    if (connection.responseCode != 200) return@runCatching null
+    val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
+    val tag = release.optString("tag_name").removePrefix("v")
+    val releaseUrl = release.optString("html_url")
+    val assets = release.optJSONArray("assets") ?: JSONArray()
+    var apkUrl = ""
+    for (i in 0 until assets.length()) {
+        val asset = assets.getJSONObject(i)
+        val name = asset.optString("name")
+        if (name.endsWith(".apk", ignoreCase = true)) {
+            apkUrl = asset.optString("browser_download_url")
+            break
+        }
+    }
+    if (tag.isBlank() || apkUrl.isBlank()) null else AndroidRelease(tag, apkUrl, releaseUrl)
+}.getOrNull()
+
+fun versionParts(version: String): List<Int> =
+    version.trimStart('v', 'V').split('.', '-', '+').take(3)
+        .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
+
+fun isNewerVersion(current: String, latest: String): Boolean {
+    val c = versionParts(current)
+    val l = versionParts(latest)
+    for (i in 0 until maxOf(c.size, l.size, 3)) {
+        val cv = c.getOrElse(i) { 0 }
+        val lv = l.getOrElse(i) { 0 }
+        if (lv != cv) return lv > cv
+    }
+    return false
+}
 
 fun target(c: Cfg): Target {
     val bmr = 10 * c.w + 6.25 * c.h - 5 * c.age + if (c.male) 5 else -161
@@ -423,6 +475,50 @@ suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatch
 }
 
 class MainActivity : ComponentActivity() {
+    private var pendingUpdateId: Long = -1L
+
+    private val downloadReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val id = intent.getLongExtra(DownloadManager.EXTRA_DOWNLOAD_ID, -1L)
+            if (id != pendingUpdateId) return
+            val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+            val query = DownloadManager.Query().setFilterById(id)
+            val cursor = manager.query(query)
+            if (!cursor.moveToFirst()) {
+                cursor.close()
+                return
+            }
+            val status = cursor.getInt(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
+            val localUri = cursor.getString(cursor.getColumnIndexOrThrow(DownloadManager.COLUMN_LOCAL_URI))
+            cursor.close()
+            if (status != DownloadManager.STATUS_SUCCESSFUL) return
+
+            val apkFile = java.io.File(Uri.parse(localUri).path ?: return)
+            val uri = FileProvider.getUriForFile(context, "app.deficit.fileprovider", apkFile)
+            val install = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            if (packageManager.resolveActivity(install, PackageManager.MATCH_DEFAULT_ONLY) != null) {
+                startActivity(install)
+            }
+        }
+    }
+
+    fun downloadUpdate(release: AndroidRelease) {
+        val manager = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        val request = DownloadManager.Request(Uri.parse(release.apkUrl)).apply {
+            setTitle("Aggiornamento CalorAI")
+            setDescription("Download versione ${release.version}")
+            setMimeType("application/vnd.android.package-archive")
+            setAllowedOverMetered(true)
+            setAllowedOverRoaming(false)
+            setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+            setDestinationInExternalFilesDir(this@MainActivity, Environment.DIRECTORY_DOWNLOADS, "CalorAI-${release.version}.apk")
+        }
+        pendingUpdateId = manager.enqueue(request)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
             statusBarStyle = SystemBarStyle.dark(AndroidColor.TRANSPARENT),
@@ -438,6 +534,17 @@ class MainActivity : ComponentActivity() {
                 )
             ) { App(sp) }
         }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            registerReceiver(downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), RECEIVER_NOT_EXPORTED)
+        } else {
+            @Suppress("DEPRECATION")
+            registerReceiver(downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE))
+        }
+    }
+
+    override fun onDestroy() {
+        unregisterReceiver(downloadReceiver)
+        super.onDestroy()
     }
 }
 
@@ -454,7 +561,9 @@ fun App(sp: SharedPreferences) {
     var dlg by remember { mutableStateOf(!sp.contains("model")) }
     var editEntry by remember { mutableStateOf<Entry?>(null) }
     var addManual by remember { mutableStateOf(false) }
+    var availableUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     val focus = LocalFocusManager.current
 
     fun triggerSync(
@@ -482,6 +591,12 @@ fun App(sp: SharedPreferences) {
     LaunchedEffect(Unit) {
         if (cfg.ghToken.isNotBlank()) {
             triggerSync(showToastMsg = false)
+        }
+        val currentVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
+        val release = withContext(Dispatchers.IO) { fetchLatestAndroidRelease() }
+        if (release != null && isNewerVersion(currentVersion, release.version) &&
+            sp.getString("lastSeenUpdateVersion", "") != release.version) {
+            availableUpdate = release
         }
     }
 
@@ -645,6 +760,29 @@ fun App(sp: SharedPreferences) {
                 HorizontalDivider(color = Ln)
             }
         }
+    }
+
+    availableUpdate?.let { release ->
+        AlertDialog(
+            onDismissRequest = { availableUpdate = null },
+            title = { Text("Aggiornamento disponibile") },
+            text = { Text("È disponibile CalorAI ${release.version}. Vuoi scaricarlo e installarlo?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    if (context is MainActivity) {
+                        context.downloadUpdate(release)
+                    } else {
+                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(release.releaseUrl)).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                    }
+                    sp.edit().putString("lastSeenUpdateVersion", release.version).apply()
+                    availableUpdate = null
+                }) { Text("Aggiorna") }
+            },
+            dismissButton = { TextButton(onClick = {
+                sp.edit().putString("lastSeenUpdateVersion", release.version).apply()
+                availableUpdate = null
+            }) { Text("Più tardi") } }
+        )
     }
 
     if (dlg) {
