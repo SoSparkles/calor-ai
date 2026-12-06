@@ -18,9 +18,72 @@ struct IOSUpdateAlert: Identifiable {
     let url: URL
 }
 
+private struct GitHubReleaseAsset: Decodable {
+    let name: String
+}
+
 private struct GitHubRelease: Decodable {
     let tag_name: String
     let html_url: String
+    let prerelease: Bool
+    let assets: [GitHubReleaseAsset]
+}
+
+private struct SemanticVersion: Comparable, Equatable {
+    let major: Int
+    let minor: Int
+    let patch: Int
+    let prerelease: [String]?
+
+    static func parse(_ rawValue: String, requiresVPrefix: Bool = false) -> Self? {
+        var value = rawValue
+        if value.hasPrefix("v") {
+            value.removeFirst()
+        } else if requiresVPrefix {
+            return nil
+        }
+
+        let pattern = #"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?$"#
+        guard value.range(of: pattern, options: .regularExpression) != nil else { return nil }
+
+        let withoutBuild = value.split(separator: "+", maxSplits: 1, omittingEmptySubsequences: false)[0]
+        let coreAndPrerelease = withoutBuild.split(separator: "-", maxSplits: 1, omittingEmptySubsequences: false)
+        let components = coreAndPrerelease[0].split(separator: ".", omittingEmptySubsequences: false)
+        guard components.count == 3,
+              let major = Int(components[0]),
+              let minor = Int(components[1]),
+              let patch = Int(components[2]) else {
+            return nil
+        }
+        let prerelease = coreAndPrerelease.count == 2
+            ? String(coreAndPrerelease[1]).split(separator: ".", omittingEmptySubsequences: false).map(String.init)
+            : nil
+        return Self(major: major, minor: minor, patch: patch, prerelease: prerelease)
+    }
+
+    static func < (lhs: Self, rhs: Self) -> Bool {
+        if lhs.major != rhs.major { return lhs.major < rhs.major }
+        if lhs.minor != rhs.minor { return lhs.minor < rhs.minor }
+        if lhs.patch != rhs.patch { return lhs.patch < rhs.patch }
+
+        guard let leftPrerelease = lhs.prerelease else { return false }
+        guard let rightPrerelease = rhs.prerelease else { return true }
+        for index in 0..<min(leftPrerelease.count, rightPrerelease.count) {
+            let left = leftPrerelease[index]
+            let right = rightPrerelease[index]
+            let leftIsNumeric = left.utf8.allSatisfy { (48...57).contains($0) }
+            let rightIsNumeric = right.utf8.allSatisfy { (48...57).contains($0) }
+            if leftIsNumeric && rightIsNumeric {
+                if left.count != right.count { return left.count < right.count }
+                if left != right { return left < right }
+            } else if leftIsNumeric != rightIsNumeric {
+                return leftIsNumeric
+            } else if left != right {
+                return left < right
+            }
+        }
+        return leftPrerelease.count < rightPrerelease.count
+    }
 }
 
 extension View {
@@ -615,7 +678,7 @@ struct ContentView: View {
     }
 
     private func checkForIOSUpdate() async {
-        guard let url = URL(string: "https://api.github.com/repos/SoSparkles/calor-ai/releases/latest") else { return }
+        guard let url = URL(string: "https://api.github.com/repos/SoSparkles/calor-ai/releases?per_page=30") else { return }
         var request = URLRequest(url: url)
         request.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         request.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
@@ -624,10 +687,30 @@ struct ContentView: View {
         do {
             let (data, response) = try await URLSession.shared.data(for: request)
             guard let http = response as? HTTPURLResponse, http.statusCode == 200 else { return }
-            let release = try JSONDecoder().decode(GitHubRelease.self, from: data)
-            let latest = release.tag_name.trimmingCharacters(in: CharacterSet(charactersIn: "vV"))
+            let releases = try JSONDecoder().decode([GitHubRelease].self, from: data)
             let current = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "0"
-            guard isIOSVersion(latest, newerThan: current), let releaseUrl = URL(string: release.html_url) else { return }
+            let includePrereleases = current.contains("-")
+            var newestRelease: GitHubRelease?
+            var newestVersion: SemanticVersion?
+            for release in releases {
+                if release.prerelease && !includePrereleases { continue }
+                guard release.assets.contains(where: { $0.name.lowercased().hasSuffix(".ipa") }),
+                      let version = SemanticVersion.parse(release.tag_name, requiresVPrefix: true),
+                      let releaseUrl = URL(string: release.html_url),
+                      releaseUrl.scheme == "https" else {
+                    continue
+                }
+                if let currentNewest = newestVersion, version <= currentNewest { continue }
+                newestRelease = release
+                newestVersion = version
+            }
+            guard let release = newestRelease,
+                  let latestVersion = newestVersion,
+                  isIOSVersion(latestVersion, newerThan: current),
+                  let releaseUrl = URL(string: release.html_url) else {
+                return
+            }
+            let latest = String(release.tag_name.dropFirst())
             if UserDefaults.standard.string(forKey: "lastSeenAvailableVersion") == latest { return }
             updateAlert = IOSUpdateAlert(version: latest, url: releaseUrl)
         } catch {
@@ -635,15 +718,9 @@ struct ContentView: View {
         }
     }
 
-    private func isIOSVersion(_ latest: String, newerThan current: String) -> Bool {
-        let c = current.split(separator: ".").map { Int($0) ?? 0 }
-        let l = latest.split(separator: ".").map { Int($0) ?? 0 }
-        for i in 0..<3 {
-            let cv = i < c.count ? c[i] : 0
-            let lv = i < l.count ? l[i] : 0
-            if lv != cv { return lv > cv }
-        }
-        return false
+    private func isIOSVersion(_ latest: SemanticVersion, newerThan current: String) -> Bool {
+        guard let currentVersion = SemanticVersion.parse(current) else { return false }
+        return currentVersion < latest
     }
 
     private func runSync(manual: Bool) async {

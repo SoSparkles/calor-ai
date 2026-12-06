@@ -32,9 +32,11 @@ npm run dev
 ```
 
 ## Release Android (`.apk`) e iOS (`.ipa`)
-Creando un tag (ad esempio `0.0.1a`) e pubblicando una Release su GitHub, i workflow generano e allegano automaticamente:
+I workflow partono quando invii un tag SemVer valido, ad esempio `v2.2.0` oppure `v2.2.0-beta.1`. I tag con suffisso `-beta` generano una prerelease GitHub; i tag senza suffisso generano una release stabile. I workflow compilano e allegano:
 - **`CalorAI-<tag>.apk`** per Android.
-- **`CalorAI-<tag>.ipa`** (non firmato, compilato in SwiftUI su runner macOS) installabile tramite strumenti di sideloading come AltStore, SideStore o Sideloadly.
+- **`CalorAI-<tag>.ipa`** per iOS, non firmato e da firmare per il sideloading.
+
+Per firmare l'APK di release, configura nei **Settings → Secrets and variables → Actions** della repository i secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` e `ANDROID_KEY_PASSWORD`. Mantieni al sicuro la keystore e riusa sempre la stessa per gli aggiornamenti Android.
 
 ## Tutorial: creare e usare il Personal Access Token (PAT)
 Per sincronizzare i dati tra sito web e app tramite un Gist privato (`calorai_sync.json`) ti serve un **Personal Access Token (classic)** di GitHub:

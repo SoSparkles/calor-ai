@@ -116,8 +116,67 @@ data class AndroidRelease(val version: String, val apkUrl: String, val releaseUr
 
 fun nextId(offset: Int = 0): Long = System.currentTimeMillis() * 1000L + (offset % 1000)
 
-fun fetchLatestAndroidRelease(): AndroidRelease? = runCatching {
-    val connection = URL("https://api.github.com/repos/SoSparkles/calor-ai/releases/latest").openConnection() as HttpURLConnection
+private data class SemanticVersion(
+    val major: Int,
+    val minor: Int,
+    val patch: Int,
+    val prerelease: List<String>?
+)
+
+private val semanticVersionPattern = Regex(
+    "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(?:-([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$"
+)
+
+private fun parseSemanticVersion(value: String, requireVPrefix: Boolean = false): SemanticVersion? {
+    if (requireVPrefix && !value.startsWith("v")) return null
+    val normalized = value.removePrefix("v")
+    val match = semanticVersionPattern.matchEntire(normalized) ?: return null
+    return SemanticVersion(
+        major = match.groupValues[1].toIntOrNull() ?: return null,
+        minor = match.groupValues[2].toIntOrNull() ?: return null,
+        patch = match.groupValues[3].toIntOrNull() ?: return null,
+        prerelease = match.groups[4]?.value?.split(".")
+    )
+}
+
+private fun compareSemanticVersions(left: SemanticVersion, right: SemanticVersion): Int {
+    compareValues(left.major, right.major).takeIf { it != 0 }?.let { return it }
+    compareValues(left.minor, right.minor).takeIf { it != 0 }?.let { return it }
+    compareValues(left.patch, right.patch).takeIf { it != 0 }?.let { return it }
+
+    val leftPre = left.prerelease
+    val rightPre = right.prerelease
+    if (leftPre == null || rightPre == null) {
+        return when {
+            leftPre == null && rightPre == null -> 0
+            leftPre == null -> 1
+            else -> -1
+        }
+    }
+
+    for (index in 0 until min(leftPre.size, rightPre.size)) {
+        val leftIdentifier = leftPre[index]
+        val rightIdentifier = rightPre[index]
+        val leftNumeric = leftIdentifier.all { it in '0'..'9' }
+        val rightNumeric = rightIdentifier.all { it in '0'..'9' }
+        val comparison = when {
+            leftNumeric && rightNumeric -> {
+                val leftNumber = leftIdentifier.trimStart('0').ifEmpty { "0" }
+                val rightNumber = rightIdentifier.trimStart('0').ifEmpty { "0" }
+                compareValues(leftNumber.length, rightNumber.length).takeIf { it != 0 }
+                    ?: leftNumber.compareTo(rightNumber)
+            }
+            leftNumeric -> -1
+            rightNumeric -> 1
+            else -> leftIdentifier.compareTo(rightIdentifier)
+        }
+        if (comparison != 0) return comparison
+    }
+    return compareValues(leftPre.size, rightPre.size)
+}
+
+fun fetchLatestAndroidRelease(includePrereleases: Boolean): AndroidRelease? = runCatching {
+    val connection = URL("https://api.github.com/repos/SoSparkles/calor-ai/releases?per_page=30").openConnection() as HttpURLConnection
     connection.requestMethod = "GET"
     connection.setRequestProperty("Accept", "application/vnd.github+json")
     connection.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
@@ -125,43 +184,39 @@ fun fetchLatestAndroidRelease(): AndroidRelease? = runCatching {
     connection.connectTimeout = 15_000
     connection.readTimeout = 15_000
     if (connection.responseCode != 200) return@runCatching null
-    val release = JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
-    val rawTag = release.optString("tag_name")
-    val semVerPattern = Regex("^v(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?(\\+[0-9A-Za-z-]+(\\.[0-9A-Za-z-]+)*)?$")
-    if (!semVerPattern.matches(rawTag)) return@runCatching null
-    val tag = rawTag.removePrefix("v")
-    val releaseUrl = release.optString("html_url")
-    val assets = release.optJSONArray("assets") ?: JSONArray()
-    var apkUrl = ""
-    for (i in 0 until assets.length()) {
-        val asset = assets.getJSONObject(i)
-        val name = asset.optString("name")
-        if (name.endsWith(".apk", ignoreCase = true)) {
-            apkUrl = asset.optString("browser_download_url")
-            break
+    val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
+    var bestRelease: AndroidRelease? = null
+    var bestVersion: SemanticVersion? = null
+    for (i in 0 until releases.length()) {
+        val release = releases.getJSONObject(i)
+        val isPrerelease = release.optBoolean("prerelease", false)
+        if (isPrerelease && !includePrereleases) continue
+        val rawTag = release.optString("tag_name")
+        val version = parseSemanticVersion(rawTag, requireVPrefix = true) ?: continue
+        val releaseUrl = release.optString("html_url")
+        if (!releaseUrl.startsWith("https://")) continue
+        val assets = release.optJSONArray("assets") ?: JSONArray()
+        var apkUrl = ""
+        for (assetIndex in 0 until assets.length()) {
+            val asset = assets.getJSONObject(assetIndex)
+            if (asset.optString("name").endsWith(".apk", ignoreCase = true)) {
+                apkUrl = asset.optString("browser_download_url")
+                break
+            }
+        }
+        if (!apkUrl.startsWith("https://")) continue
+        if (bestVersion == null || compareSemanticVersions(version, bestVersion) > 0) {
+            bestVersion = version
+            bestRelease = AndroidRelease(rawTag.removePrefix("v"), apkUrl, releaseUrl)
         }
     }
-    if (tag.isBlank() || apkUrl.isBlank() || !apkUrl.startsWith("https://") ||
-        (releaseUrl.isNotBlank() && !releaseUrl.startsWith("https://"))) {
-        null
-    } else {
-        AndroidRelease(tag, apkUrl, releaseUrl)
-    }
+    bestRelease
 }.getOrNull()
 
-fun versionParts(version: String): List<Int> =
-    version.trimStart('v', 'V').split('.', '-', '+').take(3)
-        .map { part -> part.takeWhile { it.isDigit() }.toIntOrNull() ?: 0 }
-
 fun isNewerVersion(current: String, latest: String): Boolean {
-    val c = versionParts(current)
-    val l = versionParts(latest)
-    for (i in 0 until maxOf(c.size, l.size, 3)) {
-        val cv = c.getOrElse(i) { 0 }
-        val lv = l.getOrElse(i) { 0 }
-        if (lv != cv) return lv > cv
-    }
-    return false
+    val currentVersion = parseSemanticVersion(current) ?: return false
+    val latestVersion = parseSemanticVersion(latest) ?: return false
+    return compareSemanticVersions(latestVersion, currentVersion) > 0
 }
 
 fun target(c: Cfg): Target {
@@ -801,7 +856,9 @@ fun App(sp: SharedPreferences) {
             triggerSync(showToastMsg = false)
         }
         val currentVersion = context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "0"
-        val release = withContext(Dispatchers.IO) { fetchLatestAndroidRelease() }
+        val release = withContext(Dispatchers.IO) {
+            fetchLatestAndroidRelease(includePrereleases = currentVersion.contains("-"))
+        }
         if (release != null && isNewerVersion(currentVersion, release.version) &&
             sp.getString("lastSeenUpdateVersion", "") != release.version) {
             availableUpdate = release
