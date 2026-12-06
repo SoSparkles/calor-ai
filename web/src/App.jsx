@@ -485,6 +485,29 @@ export default function App() {
         </div>
       </div>
 
+      <footer className="mt-8 pt-5 border-t border-ln flex items-center justify-between gap-3 text-xs text-mt">
+        <span>© 2026 SoSparkles — Progetto open source</span>
+        <a
+          href="https://github.com/SoSparkles/calor-ai"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Apri la repository GitHub CalorAI"
+          title="Repository GitHub"
+          className="inline-flex items-center gap-2 rounded-lg px-2 py-1 hover:text-ac hover:bg-sf transition"
+        >
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 24 24"
+            fill="currentColor"
+            aria-hidden="true"
+          >
+            <path d="M12 .7a11.3 11.3 0 0 0-3.57 22c.57.1.78-.24.78-.54v-2.1c-3.18.69-3.85-1.35-3.85-1.35-.52-1.32-1.27-1.67-1.27-1.67-1.04-.71.08-.7.08-.7 1.15.08 1.75 1.18 1.75 1.18 1.02 1.75 2.68 1.24 3.34.95.1-.74.4-1.24.72-1.53-2.54-.29-5.21-1.27-5.21-5.64 0-1.25.44-2.27 1.18-3.07-.12-.29-.51-1.45.11-3.03 0 0 .96-.31 3.14 1.17A10.9 10.9 0 0 1 12 6.32c.97 0 1.93.13 2.84.38 2.18-1.48 3.14-1.17 3.14-1.17.62 1.58.23 2.74.11 3.03.74.8 1.18 1.82 1.18 3.07 0 4.38-2.67 5.34-5.22 5.63.41.35.77 1.04.77 2.1v3.12c0 .3.21.65.79.54A11.3 11.3 0 0 0 12 .7Z" />
+          </svg>
+          <span>GitHub</span>
+        </a>
+      </footer>
+
       <SettingsModal
         open={settingsOpen}
         cfg={store.cfg}
