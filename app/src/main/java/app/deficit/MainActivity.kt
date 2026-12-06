@@ -550,29 +550,32 @@ class MainActivity : ComponentActivity() {
         val sp = getSharedPreferences("cd", MODE_PRIVATE)
         setContent {
             val darkTheme = isSystemInDarkTheme()
-            val colorScheme = when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-                    if (darkTheme) dynamicDarkColorScheme(this) else dynamicLightColorScheme(this)
-                }
-                darkTheme -> darkColorScheme(
-                    primary = Ac, onPrimary = Color(0xFF0F1A16), background = Bg, onBackground = Tx,
-                    surface = Sf, onSurface = Tx, surfaceVariant = Sf, onSurfaceVariant = Mt, outline = Ln
+            val colorScheme = if (darkTheme) {
+                darkColorScheme(
+                    primary = Ac,
+                    onPrimary = Color(0xFF0F1A16),
+                    background = Bg,
+                    onBackground = Tx,
+                    surface = Sf,
+                    onSurface = Tx,
+                    surfaceVariant = Sf,
+                    onSurfaceVariant = Mt,
+                    outline = Ln
                 )
-                else -> lightColorScheme(
-                    primary = Ac, onPrimary = Color(0xFF0F1A16), background = Color(0xFFF7FAF8), onBackground = Color(0xFF171C1A),
-                    surface = Color(0xFFFFFFFF), onSurface = Color(0xFF171C1A), surfaceVariant = Color(0xFFE8EFEB), onSurfaceVariant = Color(0xFF52605A), outline = Color(0xFFCDD7D2)
+            } else {
+                lightColorScheme(
+                    primary = Ac,
+                    onPrimary = Color(0xFF0F1A16),
+                    background = Color(0xFFF7FAF8),
+                    onBackground = Color(0xFF171C1A),
+                    surface = Color(0xFFFFFFFF),
+                    onSurface = Color(0xFF171C1A),
+                    surfaceVariant = Color(0xFFE8EFEB),
+                    onSurfaceVariant = Color(0xFF52605A),
+                    outline = Color(0xFFCDD7D2)
                 )
             }
-            MaterialTheme(
-                colorScheme = colorScheme,
-                shapes = Shapes(
-                    extraSmall = RoundedCornerShape(12.dp),
-                    small = RoundedCornerShape(16.dp),
-                    medium = RoundedCornerShape(24.dp),
-                    large = RoundedCornerShape(32.dp),
-                    extraLarge = RoundedCornerShape(40.dp)
-                )
-            ) { App(sp) }
+            MaterialTheme(colorScheme = colorScheme) { App(sp) }
         }
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             registerReceiver(downloadReceiver, IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE), RECEIVER_NOT_EXPORTED)
@@ -704,14 +707,16 @@ fun App(sp: SharedPreferences) {
             ) { Text("Impostazioni") }
         }
 
+        val ringTrackColor = MaterialTheme.colorScheme.surfaceVariant
+        val ringProgressColor = if (over) Wa else Ac
         Box(Modifier.padding(top = 12.dp).size(220.dp), contentAlignment = Alignment.Center) {
             Canvas(Modifier.fillMaxSize()) {
                 val w = 14.dp.toPx()
                 val s = Size(size.width - w, size.height - w)
                 val tl = Offset(w / 2, w / 2)
-                drawArc(MaterialTheme.colorScheme.surfaceVariant, 0f, 360f, false, tl, s, style = Stroke(w))
+                drawArc(ringTrackColor, 0f, 360f, false, tl, s, style = Stroke(w))
                 val progress = if (t.t > 0) min(kcal / t.t, 1.0).toFloat() else 0f
-                drawArc(if (over) Wa else Ac, -90f, 360f * progress, false, tl, s, style = Stroke(w, cap = StrokeCap.Round))
+                drawArc(ringProgressColor, -90f, 360f * progress, false, tl, s, style = Stroke(w, cap = StrokeCap.Round))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(nInt(abs(rem)), fontSize = 42.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
