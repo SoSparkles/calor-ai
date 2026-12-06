@@ -126,7 +126,7 @@ private data class SyncRequest(
 private val entryIdRandom = java.security.SecureRandom()
 fun nextId(offset: Int = 0): Long = (entryIdRandom.nextLong() and ((1L shl 53) - 1)).let { if (it == 0L) offset.toLong() + 1 else it }
 
-private data class HttpResult(val code: Int, val text: String, val etag: String?)
+private data class HttpResult(val code: Int, val text: String)
 
 private data class SemanticVersion(
     val major: Int,
@@ -366,8 +366,7 @@ private fun httpRequest(
     method: String,
     token: String,
     body: String? = null,
-    isGitHub: Boolean = false,
-    ifMatch: String? = null
+    isGitHub: Boolean = false
 ): HttpResult {
     val actualMethod = if (method == "PATCH") "POST" else method
     val con = (URL(urlStr).openConnection() as HttpURLConnection).apply {
@@ -379,7 +378,6 @@ private fun httpRequest(
             setRequestProperty("Accept", "application/vnd.github+json")
             setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
         }
-        if (ifMatch != null) setRequestProperty("If-Match", ifMatch)
         if (method == "PATCH") {
             setRequestProperty("X-HTTP-Method-Override", "PATCH")
         }
@@ -395,7 +393,7 @@ private fun httpRequest(
         val code = con.responseCode
         val stream = if (code in 200..299) con.inputStream else con.errorStream
         val txt = stream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-        HttpResult(code, txt, con.getHeaderField("ETag"))
+        HttpResult(code, txt)
     } finally {
         con.disconnect()
     }
@@ -494,10 +492,9 @@ suspend fun syncWithGist(
         )
     }
 
-    repeat(3) {
+    run {
         val current = httpRequest("https://api.github.com/gists/$activeGistId", "GET", token, isGitHub = true)
         if (current.code != 200) error("Lettura Gist fallita (${current.code})")
-        val etag = current.etag ?: error("GitHub non ha restituito l’ETag del Gist; sync interrotto per proteggere i dati.")
         val remoteContent = extractGistContent(current.text, token)
         val rJson = try {
             JSONObject(remoteContent)
@@ -579,11 +576,21 @@ suspend fun syncWithGist(
             "PATCH",
             token,
             patchBody.toString(),
-            isGitHub = true,
-            ifMatch = etag
+            isGitHub = true
         )
-        if (patch.code == 412) return@repeat
-        if (patch.code !in 200..299) error("Aggiornamento Gist fallito (${patch.code})")
+        if (patch.code !in 200..299) {
+            val detail = try {
+                val payload = JSONObject(patch.text)
+                listOf(
+                    payload.optString("message"),
+                    payload.optJSONArray("errors")?.toString().orEmpty()
+                ).filter { it.isNotBlank() }.joinToString("; ").ifBlank { patch.text }
+            } catch (_: org.json.JSONException) {
+                patch.text
+            }
+            val safeDetail = detail.replace(Regex("\\s+"), " ").take(240)
+            error("Aggiornamento Gist fallito (${patch.code})${if (safeDetail.isBlank()) "" else ": $safeDetail"}")
+        }
 
         return@withContext SyncResult(
             cfg = mergedCfg,
@@ -593,7 +600,7 @@ suspend fun syncWithGist(
             statusText = "Sincronizzato con GitHub Gist"
         )
     }
-    error("Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.")
+    error("Sincronizzazione Gist terminata senza risultato.")
 }
 
 private fun extractGistContent(gistJson: String, token: String): String {

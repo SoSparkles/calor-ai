@@ -56,6 +56,8 @@ Per sincronizzare i dati tra sito web e app tramite un Gist privato (`calorai_sy
    - Salva per avviare la sincronizzazione.
 7. **Sicurezza**: il PAT resta salvato in locale sul dispositivo o nel browser e non viene mai scritto sul Gist. Se mai dovessi perderlo o revocarlo, ti basterà generarne uno nuovo ripetendo i passaggi sopra e incollarlo nelle Impostazioni.
 
+La sincronizzazione unisce i dati dopo aver letto il Gist, ma l'API GitHub Gist non offre una precondizione atomica documentata per gli aggiornamenti. Evita quindi di sincronizzare contemporaneamente da più dispositivi: in quel caso l'ultimo aggiornamento può sovrascrivere quello appena inviato dall'altro dispositivo.
+
 ## Roadmap IA
 - Attualmente la stima da testo e immagine utilizza endpoint compatibili OpenAI (con configurazione predefinita su Groq).
 - In futuro verrà implementato il supporto a **qualsiasi modello IA** (ad esempio diversi provider cloud o modelli locali/custom), così da poter scegliere liberamente il motore di stima più adatto alle proprie esigenze.

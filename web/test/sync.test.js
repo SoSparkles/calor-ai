@@ -64,7 +64,7 @@ test('sync loads truncated raw content and chooses profile/weight values by time
     }
     if (options.method === 'PATCH') {
       patchBody = JSON.parse(options.body);
-      assert.equal(options.headers['If-Match'], '"etag-1"');
+      assert.equal(options.headers['If-Match'], undefined);
       return new Response('{}', { status: 200 });
     }
     gistGets += 1;
@@ -92,53 +92,29 @@ test('sync loads truncated raw content and chooses profile/weight values by time
   assert.equal(saved.weights['2026-06-01'].updatedAt, 100);
 });
 
-test('sync re-fetches and re-merges after an ETag precondition conflict', async t => {
+test('Gist PATCH avoids unsupported preconditions and reports GitHub error details', async t => {
   const previousFetch = globalThis.fetch;
   const previousStorage = globalThis.localStorage;
   globalThis.localStorage = new MemoryStorage();
   let gistGets = 0;
   let patches = 0;
-  let secondPatch;
-  const firstRemote = JSON.stringify({
-    version: 2,
-    log: { '2026-06-01': [{ id: 1, name: 'first', kcal: 1, p: 0, c: 0, f: 0 }] },
-    weights: {},
-    deletedIds: []
-  });
-  const secondRemote = JSON.stringify({
-    version: 2,
-    log: { '2026-06-01': [
-      { id: 1, name: 'first', kcal: 1, p: 0, c: 0, f: 0 },
-      { id: 2, name: 'concurrent', kcal: 2, p: 0, c: 0, f: 0 }
-    ] },
-    weights: {},
-    deletedIds: []
-  });
   globalThis.fetch = async (_url, options = {}) => {
     if (options.method === 'PATCH') {
       patches += 1;
-      if (patches === 1) return new Response('{}', { status: 412 });
-      secondPatch = JSON.parse(options.body);
-      assert.equal(options.headers['If-Match'], '"etag-2"');
-      return new Response('{}', { status: 200 });
+      assert.equal(options.headers['If-Match'], undefined);
+      return new Response(JSON.stringify({ message: 'Validation Failed' }), { status: 400 });
     }
     gistGets += 1;
     if (gistGets === 1) return new Response('{}', { status: 200 });
-    return gistResponse(gistGets === 2 ? firstRemote : secondRemote, gistGets === 2 ? '"etag-1"' : '"etag-2"');
+    return gistResponse('{"version":2,"log":{},"weights":{},"deletedIds":[]}', '"etag-1"');
   };
   t.after(() => {
     globalThis.fetch = previousFetch;
     globalThis.localStorage = previousStorage;
   });
 
-  const local = state();
-  local.log['2026-06-01'] = [{ id: 3, name: 'local', kcal: 3, p: 0, c: 0, f: 0, updatedAt: 1 }];
-  const result = await syncWithGitHub(local, () => {});
-  const uploadedLog = JSON.parse(secondPatch.files['calorai_sync.json'].content).log['2026-06-01'];
-
-  assert.equal(patches, 2);
-  assert.deepEqual(new Set(uploadedLog.map(entry => entry.id)), new Set([1, 2, 3]));
-  assert.equal(result.log['2026-06-01'].length, 3);
+  await assert.rejects(syncWithGitHub(state(), () => {}), /Aggiornamento Gist fallito \(400\): Validation Failed/);
+  assert.equal(patches, 1);
 });
 
 test('invalid remote JSON aborts sync without patching the Gist', async t => {

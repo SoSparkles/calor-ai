@@ -305,7 +305,6 @@ enum GistSyncService {
     private struct GitHubResponse {
         let status: Int
         let data: Data
-        let etag: String?
     }
 
     static func sync(
@@ -363,13 +362,10 @@ enum GistSyncService {
             return (updatedCfg, localLog, localWeights, localDeleted, "Gist creato & sincronizzato")
         }
 
-        for _ in 0..<3 {
+        do {
             let current = try await githubRequest(url: "https://api.github.com/gists/\(activeGistId)", method: "GET", token: token)
             guard current.status == 200 else {
                 throw SyncError(message: "Lettura Gist fallita (\(current.status))")
-            }
-            guard let etag = current.etag, !etag.isEmpty else {
-                throw SyncError(message: "GitHub non ha restituito l’ETag del Gist; sync interrotto per proteggere i dati.")
             }
             let content = try await extractSyncContent(from: current.data, token: token)
             guard let contentData = content.data(using: .utf8) else {
@@ -425,21 +421,20 @@ enum GistSyncService {
                 url: "https://api.github.com/gists/\(activeGistId)",
                 method: "PATCH",
                 token: token,
-                body: patchData,
-                ifMatch: etag
+                body: patchData
             )
-            if patch.status == 412 { continue }
             guard (200...299).contains(patch.status) else {
-                throw SyncError(message: "Aggiornamento Gist fallito (\(patch.status))")
+                let detail = githubErrorDetail(from: patch.data)
+                throw SyncError(message: "Aggiornamento Gist fallito (\(patch.status))\(detail.isEmpty ? "" : ": \(detail)")")
             }
             let tf = DateFormatter()
             tf.dateFormat = "HH:mm"
             return (mergedCfg, mergedLog, mergedWeights, trimmedDeleted, "Sincronizzato alle \(tf.string(from: Date()))")
         }
-        throw SyncError(message: "Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.")
+        throw SyncError(message: "Sincronizzazione Gist terminata senza risultato.")
     }
 
-    private static func githubRequest(url: String, method: String, token: String, body: Data? = nil, ifMatch: String? = nil) async throws -> GitHubResponse {
+    private static func githubRequest(url: String, method: String, token: String, body: Data? = nil) async throws -> GitHubResponse {
         guard let reqUrl = URL(string: url) else { throw SyncError(message: "URL non valido") }
         var req = URLRequest(url: reqUrl)
         req.httpMethod = method
@@ -447,14 +442,35 @@ enum GistSyncService {
         req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
         req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-        if let ifMatch { req.setValue(ifMatch, forHTTPHeaderField: "If-Match") }
         if let body = body {
             req.httpBody = body
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")
         }
         let (data, response) = try await URLSession.shared.data(for: req)
         let httpResponse = response as? HTTPURLResponse
-        return GitHubResponse(status: httpResponse?.statusCode ?? 0, data: data, etag: httpResponse?.value(forHTTPHeaderField: "ETag"))
+        return GitHubResponse(status: httpResponse?.statusCode ?? 0, data: data)
+    }
+
+    private static func githubErrorDetail(from data: Data) -> String {
+        guard let payload = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines).prefix(240).description ?? ""
+        }
+        var details = [payload["message"] as? String ?? ""]
+        if let errors = payload["errors"] as? [Any] {
+            details.append(contentsOf: errors.map { error in
+                if let text = error as? String { return text }
+                if let object = error as? [String: Any] {
+                    return ["resource", "field", "code", "message"]
+                        .compactMap { object[$0] as? String }
+                        .joined(separator: " ")
+                }
+                return ""
+            })
+        }
+        return details.filter { !$0.isEmpty }.joined(separator: "; ")
+            .replacingOccurrences(of: "\n", with: " ")
+            .prefix(240)
+            .description
     }
 
     private static func extractSyncContent(from data: Data, token: String) async throws -> String {

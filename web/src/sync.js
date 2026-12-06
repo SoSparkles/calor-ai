@@ -153,29 +153,43 @@ export async function syncWithGitHub(currentState, onStatus) {
     return nextState;
   }
 
-  for (let attempt = 0; attempt < 3; attempt += 1) {
-    const remoteRes = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
-    if (!remoteRes.ok) throw new Error(`Lettura Gist fallita (${remoteRes.status})`);
-    const etag = remoteRes.headers.get('ETag');
-    if (!etag) throw new Error('GitHub non ha restituito l’ETag del Gist; sincronizzazione interrotta per proteggere i dati.');
-    const remoteContent = await readGistContent(remoteRes, headers);
-    const remote = parseRemoteContent(remoteContent);
-    const merged = mergeSyncState(currentState, gistId, remote);
-    const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
-      method: 'PATCH',
-      headers: { ...headers, 'If-Match': etag },
-      body: JSON.stringify({
-        files: { [SYNC_FILENAME]: { content: buildSyncPayload(merged) } }
-      })
-    });
-    if (patchRes.status === 412) continue;
-    if (!patchRes.ok) throw new Error(`Aggiornamento Gist fallito (${patchRes.status})`);
-    saveLocalState(merged);
-    const nowTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
-    onStatus('ok', `Sincronizzato alle ${nowTime}`);
-    return merged;
+  const remoteRes = await fetch(`https://api.github.com/gists/${gistId}`, { headers });
+  if (!remoteRes.ok) throw new Error(`Lettura Gist fallita (${remoteRes.status})`);
+  const remoteContent = await readGistContent(remoteRes, headers);
+  const remote = parseRemoteContent(remoteContent);
+  const merged = mergeSyncState(currentState, gistId, remote);
+  const patchRes = await fetch(`https://api.github.com/gists/${gistId}`, {
+    method: 'PATCH',
+    headers,
+    body: JSON.stringify({
+      files: { [SYNC_FILENAME]: { content: buildSyncPayload(merged) } }
+    })
+  });
+  if (!patchRes.ok) throw new Error(await formatGitHubError('Aggiornamento Gist fallito', patchRes));
+  saveLocalState(merged);
+  const nowTime = new Date().toLocaleTimeString('it-IT', { hour: '2-digit', minute: '2-digit' });
+  onStatus('ok', `Sincronizzato alle ${nowTime}`);
+  return merged;
+}
+
+async function formatGitHubError(operation, response) {
+  const body = await response.text();
+  let detail = body.trim();
+  try {
+    const payload = JSON.parse(body);
+    const errors = Array.isArray(payload.errors)
+      ? payload.errors.map(error => {
+        if (typeof error === 'string') return error;
+        if (!error || typeof error !== 'object') return '';
+        return [error.resource, error.field, error.code, error.message].filter(Boolean).join(' ');
+      }).filter(Boolean)
+      : [];
+    detail = [typeof payload.message === 'string' ? payload.message : '', ...errors].filter(Boolean).join('; ') || detail;
+  } catch {
+    // Keep the response text when GitHub returns a non-JSON error.
   }
-  throw new Error('Il Gist cambia continuamente su un altro dispositivo. Riprova tra qualche secondo.');
+  detail = detail.replace(/\s+/g, ' ').slice(0, 240);
+  return `${operation} (${response.status})${detail ? `: ${detail}` : ''}`;
 }
 
 async function readGistContent(response, headers) {
