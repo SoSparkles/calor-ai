@@ -11,6 +11,12 @@ import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.Settings
+import android.Manifest
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.util.Base64
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import android.graphics.Color as AndroidColor
 import android.os.Bundle
 import androidx.activity.ComponentActivity
@@ -60,6 +66,7 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.net.HttpURLConnection
 import java.net.URL
+import java.io.ByteArrayOutputStream
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -79,11 +86,14 @@ val ACTS = listOf(
 )
 
 const val PROMPT = """Sei un nutrizionista. Stima calorie e macronutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi e un elemento per ogni alimento."""
+const val PROMPT_VISION = """Sei un nutrizionista. Analizza questa foto (piatto di cibo oppure tabella/etichetta nutrizionale). Se è un’etichetta nutrizionale, calcola i valori considerando eventuali grammi o porzioni indicati dall’utente (altrimenti per 100g o 1 porzione). Se è un piatto, stima alimenti, porzioni, calorie e macronutrienti. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi."""
 const val SYNC_FILENAME = "calorai_sync.json"
+val MEALS = listOf("Colazione", "Pranzo", "Cena", "Spuntino")
 
 data class Cfg(
     val key: String = "",
     val model: String = "llama-3.3-70b-versatile",
+    val visionModel: String = "meta-llama/llama-4-scout-17b-16e-instruct",
     val url: String = "https://api.groq.com/openai/v1/chat/completions",
     val male: Boolean = false,
     val age: Int = 30,
@@ -96,9 +106,9 @@ data class Cfg(
     val profileUpdatedAt: Long = 0L
 )
 
-data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double)
+data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo")
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
-data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val deletedIds: Set<Long>, val statusText: String)
+data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val weights: Map<String, Double>, val deletedIds: Set<Long>, val statusText: String)
 data class AndroidRelease(val version: String, val apkUrl: String, val releaseUrl: String)
 
 fun nextId(offset: Int = 0): Long = System.currentTimeMillis() * 1000L + (offset % 1000)
@@ -168,6 +178,7 @@ fun loadCfg(sp: SharedPreferences): Cfg {
     return Cfg(
         key = sp.getString("key", d.key) ?: d.key,
         model = sp.getString("model", d.model) ?: d.model,
+        visionModel = sp.getString("visionModel", d.visionModel) ?: d.visionModel,
         url = sp.getString("url", d.url) ?: d.url,
         male = sp.getBoolean("male", d.male),
         age = sp.getInt("age", d.age),
@@ -184,6 +195,7 @@ fun loadCfg(sp: SharedPreferences): Cfg {
 fun saveCfg(sp: SharedPreferences, c: Cfg) = sp.edit()
     .putString("key", c.key)
     .putString("model", c.model)
+    .putString("visionModel", c.visionModel)
     .putString("url", c.url)
     .putBoolean("male", c.male)
     .putInt("age", c.age)
@@ -202,7 +214,8 @@ fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
         val a = o.getJSONArray(k)
         List(a.length()) { i ->
             val e = a.getJSONObject(i)
-            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"))
+            val rawMeal = e.optString("meal", "Pranzo")
+            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo")
         }
     }
 }.getOrDefault(emptyMap())
@@ -212,7 +225,7 @@ fun saveLog(sp: SharedPreferences, m: Map<String, List<Entry>>) {
     m.forEach { (k, v) ->
         if (v.isNotEmpty()) {
             o.put(k, JSONArray(v.map { e ->
-                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f)
+                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f).put("meal", if (e.meal in MEALS) e.meal else "Pranzo")
             }))
         }
     }
@@ -223,6 +236,17 @@ fun loadDeleted(sp: SharedPreferences): Set<Long> = runCatching {
     val a = JSONArray(sp.getString("deletedIds", "[]") ?: "[]")
     (0 until a.length()).map { a.getLong(it) }.toSet()
 }.getOrDefault(emptySet())
+
+fun loadWeights(sp: SharedPreferences): Map<String, Double> = runCatching {
+    val o = JSONObject(sp.getString("weights", "{}") ?: "{}")
+    o.keys().asSequence().associateWith { o.getDouble(it) }
+}.getOrDefault(emptyMap())
+
+fun saveWeights(sp: SharedPreferences, weights: Map<String, Double>) {
+    val o = JSONObject()
+    weights.forEach { (day, value) -> o.put(day, value) }
+    sp.edit().putString("weights", o.toString()).apply()
+}
 
 fun saveDeleted(sp: SharedPreferences, ids: Set<Long>) {
     val trimmed = ids.toList().takeLast(500)
@@ -267,9 +291,9 @@ private fun httpRequest(
     }
 }
 
-private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, deletedIds: Set<Long>): String {
+private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: Map<String, Double>, deletedIds: Set<Long>): String {
     val root = JSONObject()
-        .put("version", 1)
+        .put("version", 2)
         .put("updatedAt", System.currentTimeMillis())
         .put("profileUpdatedAt", cfg.profileUpdatedAt)
         .put(
@@ -293,10 +317,14 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, deletedIds
                     .put("p", e.p)
                     .put("c", e.c)
                     .put("f", e.f)
+                    .put("meal", if (e.meal in MEALS) e.meal else "Pranzo")
             }))
         }
     }
     root.put("log", logObj)
+    val weightsObj = JSONObject()
+    weights.forEach { (day, value) -> weightsObj.put(day, value) }
+    root.put("weights", weightsObj)
     root.put("deletedIds", JSONArray(deletedIds.toList().takeLast(500)))
     return root.toString(2)
 }
@@ -304,6 +332,7 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, deletedIds
 suspend fun syncWithGist(
     cfg: Cfg,
     localLog: Map<String, List<Entry>>,
+    localWeights: Map<String, Double>,
     localDeleted: Set<Long>
 ): SyncResult = withContext(Dispatchers.IO) {
     val token = cfg.ghToken.trim()
@@ -343,7 +372,7 @@ suspend fun syncWithGist(
     }
 
     if (activeGistId.isEmpty()) {
-        val payload = buildSyncPayload(cfg, localLog, localDeleted)
+        val payload = buildSyncPayload(cfg, localLog, localWeights, localDeleted)
         val createBody = JSONObject()
             .put("description", "CalorAI Sync Data")
             .put("public", false)
@@ -354,6 +383,7 @@ suspend fun syncWithGist(
         return@withContext SyncResult(
             cfg = cfg.copy(gistId = newId),
             log = localLog,
+            weights = localWeights,
             deletedIds = localDeleted,
             statusText = "Gist privato creato e sincronizzato"
         )
@@ -361,6 +391,7 @@ suspend fun syncWithGist(
 
     var mergedCfg = cfg.copy(gistId = activeGistId)
     val mergedDeleted = localDeleted.toMutableSet()
+    val mergedWeights = localWeights.toMutableMap()
     val remoteLog = mutableMapOf<String, List<Entry>>()
 
     if (!remoteContent.isNullOrBlank()) {
@@ -383,13 +414,22 @@ suspend fun syncWithGist(
                     profileUpdatedAt = rProfTs
                 )
             }
+            val rWeights = rJson.optJSONObject("weights")
+            if (rWeights != null) {
+                rWeights.keys().forEach { dayKey ->
+                    if (!mergedWeights.containsKey(dayKey)) {
+                        mergedWeights[dayKey] = rWeights.getDouble(dayKey)
+                    }
+                }
+            }
             val rLogObj = rJson.optJSONObject("log")
             if (rLogObj != null) {
                 rLogObj.keys().forEach { dayKey ->
                     val arr = rLogObj.getJSONArray(dayKey)
                     remoteLog[dayKey] = List(arr.length()) { i ->
                         val e = arr.getJSONObject(i)
-                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"))
+                        val rawMeal = e.optString("meal", "Pranzo")
+                        Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo")
                     }
                 }
             }
@@ -407,7 +447,7 @@ suspend fun syncWithGist(
         }
     }
 
-    val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedDeleted)
+    val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedWeights, mergedDeleted)
     val patchBody = JSONObject()
         .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", finalPayload)))
     val (patchCode, _) = httpRequest("https://api.github.com/gists/$activeGistId", "PATCH", token, patchBody.toString(), isGitHub = true)
@@ -416,12 +456,13 @@ suspend fun syncWithGist(
     SyncResult(
         cfg = mergedCfg,
         log = mergedLog,
+        weights = mergedWeights,
         deletedIds = mergedDeleted.toList().takeLast(500).toSet(),
         statusText = "Sincronizzato con GitHub Gist"
     )
 }
 
-suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatchers.IO) {
+suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entry> = withContext(Dispatchers.IO) {
     if (cfg.key.isBlank()) error("Inserisci il token IA nelle impostazioni.")
     if (cfg.model.isBlank()) error("Inserisci il modello nelle impostazioni.")
     if (cfg.url.isBlank()) error("Inserisci l'endpoint nelle impostazioni.")
@@ -479,8 +520,64 @@ suspend fun estimate(cfg: Cfg, text: String): List<Entry> = withContext(Dispatch
             kcal = max(0.0, o.optDouble("kcal", 0.0)),
             p = max(0.0, o.optDouble("p", 0.0)),
             c = max(0.0, o.optDouble("c", 0.0)),
-            f = max(0.0, o.optDouble("f", 0.0))
+            f = max(0.0, o.optDouble("f", 0.0)),
+            meal = if (meal in MEALS) meal else "Pranzo"
         )
+    }
+}
+
+fun bitmapToDataUrl(bitmap: Bitmap): String {
+    val maxDim = 1024
+    val scale = min(1.0f, maxDim.toFloat() / max(bitmap.width, bitmap.height).toFloat())
+    val resized = if (scale < 1.0f) {
+        Bitmap.createScaledBitmap(bitmap, (bitmap.width * scale).toInt().coerceAtLeast(1), (bitmap.height * scale).toInt().coerceAtLeast(1), true)
+    } else bitmap
+    val stream = ByteArrayOutputStream()
+    resized.compress(Bitmap.CompressFormat.JPEG, 82, stream)
+    val encoded = Base64.encodeToString(stream.toByteArray(), Base64.NO_WRAP)
+    return "data:image/jpeg;base64,$encoded"
+}
+
+suspend fun estimateImage(cfg: Cfg, bitmap: Bitmap, note: String, meal: String): List<Entry> = withContext(Dispatchers.IO) {
+    if (cfg.key.isBlank()) error("Inserisci il token IA nelle impostazioni.")
+    if (cfg.url.isBlank()) error("Inserisci l'endpoint nelle impostazioni.")
+    val activeModel = cfg.visionModel.trim().ifBlank { cfg.model.trim().ifBlank { "meta-llama/llama-4-scout-17b-16e-instruct" } }
+    val endpoint = cfg.url.trim().trimEnd('/').let { if (it.endsWith("/chat/completions")) it else "$it/chat/completions" }
+    val userText = note.trim().ifBlank { "Analizza questo piatto o questa etichetta nutrizionale." }
+    val messages = JSONArray()
+        .put(JSONObject().put("role", "system").put("content", PROMPT_VISION))
+        .put(JSONObject().put("role", "user").put("content", JSONArray()
+            .put(JSONObject().put("type", "text").put("text", userText))
+            .put(JSONObject().put("type", "image_url").put("image_url", JSONObject().put("url", bitmapToDataUrl(bitmap))))))
+    val body = JSONObject()
+        .put("model", activeModel)
+        .put("temperature", 0.2)
+        .put("response_format", JSONObject().put("type", "json_object"))
+        .put("messages", messages)
+    var (code, txt) = httpRequest(endpoint, "POST", cfg.key.trim(), body.toString())
+    if (code == 400 && txt.contains("response_format", ignoreCase = true)) {
+        val retryBody = JSONObject(body.toString()).apply { remove("response_format") }
+        val retry = httpRequest(endpoint, "POST", cfg.key.trim(), retryBody.toString())
+        code = retry.first
+        txt = retry.second
+    }
+    if (code !in 200..299) {
+        val errMsg = runCatching { JSONObject(txt).getJSONObject("error").getString("message") }.getOrDefault(txt.take(160))
+        error("Errore $code${if (errMsg.isNotBlank()) ": $errMsg" else ""}")
+    }
+    val rawContent = JSONObject(txt).getJSONArray("choices").getJSONObject(0).getJSONObject("message").getString("content")
+    val start = rawContent.indexOf('{')
+    val end = rawContent.lastIndexOf('}')
+    if (start == -1 || end <= start) error("Risposta non valida dal modello. Riprova.")
+    val parsed = JSONObject(rawContent.substring(start, end + 1))
+    val items = when {
+        parsed.has("items") -> parsed.getJSONArray("items")
+        parsed.has("kcal") -> JSONArray().put(parsed)
+        else -> error("Formato risposta non riconosciuto. Riprova.")
+    }
+    List(items.length()) { i ->
+        val o = items.getJSONObject(i)
+        Entry(nextId(i), o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80), max(0.0, o.optDouble("kcal", 0.0)), max(0.0, o.optDouble("p", 0.0)), max(0.0, o.optDouble("c", 0.0)), max(0.0, o.optDouble("f", 0.0)), if (meal in MEALS) meal else "Pranzo")
     }
 }
 
@@ -596,6 +693,8 @@ fun App(sp: SharedPreferences) {
     var cfg by remember { mutableStateOf(loadCfg(sp)) }
     var log by remember { mutableStateOf(loadLog(sp)) }
     var deletedIds by remember { mutableStateOf(loadDeleted(sp)) }
+    var weights by remember { mutableStateOf(loadWeights(sp)) }
+    var selectedMeal by remember { mutableStateOf("Pranzo") }
     var day by remember { mutableStateOf(LocalDate.now()) }
     var q by remember { mutableStateOf("") }
     var msg by remember { mutableStateOf("") }
@@ -605,13 +704,17 @@ fun App(sp: SharedPreferences) {
     var editEntry by remember { mutableStateOf<Entry?>(null) }
     var addManual by remember { mutableStateOf(false) }
     var availableUpdate by remember { mutableStateOf<AndroidRelease?>(null) }
+    var weightDialog by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
     val focus = LocalFocusManager.current
+    val k = day.toString()
+    val list = log[k].orEmpty()
 
     fun triggerSync(
         currentCfg: Cfg = cfg,
         currentLog: Map<String, List<Entry>> = log,
+        currentWeights: Map<String, Double> = weights,
         currentDeleted: Set<Long> = deletedIds,
         showToastMsg: Boolean = false
     ) {
@@ -619,9 +722,10 @@ fun App(sp: SharedPreferences) {
         syncing = true
         scope.launch {
             try {
-                val res = syncWithGist(currentCfg, currentLog, currentDeleted)
+                val res = syncWithGist(currentCfg, currentLog, currentWeights, currentDeleted)
                 cfg = res.cfg; saveCfg(sp, res.cfg)
                 log = res.log; saveLog(sp, res.log)
+                weights = res.weights; saveWeights(sp, res.weights)
                 deletedIds = res.deletedIds; saveDeleted(sp, res.deletedIds)
                 if (showToastMsg) msg = res.statusText
             } catch (e: Exception) {
@@ -629,6 +733,42 @@ fun App(sp: SharedPreferences) {
             }
             syncing = false
         }
+    }
+
+    fun submitImage(bitmap: Bitmap) {
+        if (busy) return
+        busy = true
+        msg = "Analisi foto con IA ($selectedMeal)…"
+        val targetDayKey = k
+        scope.launch {
+            try {
+                val added = estimateImage(cfg, bitmap, q, selectedMeal)
+                val updatedLog = log + (targetDayKey to (log[targetDayKey].orEmpty() + added))
+                log = updatedLog
+                saveLog(sp, updatedLog)
+                q = ""
+                msg = ""
+                triggerSync(currentLog = updatedLog)
+            } catch (e: Exception) {
+                msg = e.message ?: "Errore analisi foto."
+            }
+            busy = false
+        }
+    }
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bitmap ->
+        if (bitmap != null) submitImage(bitmap)
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it) }
+            }.getOrNull()?.let { submitImage(it) }
+        }
+    }
+    val cameraPermissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        if (granted) cameraLauncher.launch(null)
+        else msg = "Permesso fotocamera negato."
     }
 
     LaunchedEffect(Unit) {
@@ -643,9 +783,8 @@ fun App(sp: SharedPreferences) {
         }
     }
 
-    val k = day.toString()
-    val list = log[k].orEmpty()
     val t = target(cfg)
+    val mealList = list.filter { (it.meal.ifBlank { "Pranzo" } in MEALS) && it.meal.ifBlank { "Pranzo" } == selectedMeal }
     val kcal = list.sumOf { it.kcal }
     val kcalRounded = kcal.roundToLong().toInt()
     val rem = t.t - kcalRounded
@@ -660,7 +799,7 @@ fun App(sp: SharedPreferences) {
         val targetDayKey = k
         scope.launch {
             try {
-                val added = estimate(cfg, query)
+                val added = estimate(cfg, query, selectedMeal)
                 val updatedLog = log + (targetDayKey to (log[targetDayKey].orEmpty() + added))
                 log = updatedLog
                 saveLog(sp, updatedLog)
@@ -700,6 +839,7 @@ fun App(sp: SharedPreferences) {
                     Text(if (syncing) "…" else "↻", fontSize = 18.sp, color = Ac)
                 }
             }
+            FilledTonalButton(onClick = { weightDialog = true }) { Text("Peso") }
             FilledTonalButton(
                 onClick = { dlg = true },
                 shape = MaterialTheme.shapes.large,
@@ -749,6 +889,19 @@ fun App(sp: SharedPreferences) {
         }
 
         Row(
+            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            MEALS.forEach { meal ->
+                FilterChip(
+                    selectedMeal == meal,
+                    { selectedMeal = meal },
+                    { Text(meal, fontSize = 12.sp) }
+                )
+            }
+        }
+
+        Row(
             Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -761,6 +914,24 @@ fun App(sp: SharedPreferences) {
                 ime = ImeAction.Send,
                 onDone = { submitEstimate() }
             )
+            OutlinedButton(
+                enabled = !busy,
+                onClick = { galleryLauncher.launch("image/*") },
+                shape = MaterialTheme.shapes.large,
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) { Text("Foto") }
+            OutlinedButton(
+                enabled = !busy,
+                onClick = {
+                    if (context is MainActivity && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                        cameraLauncher.launch(null)
+                    } else {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    }
+                },
+                shape = MaterialTheme.shapes.large,
+                contentPadding = PaddingValues(horizontal = 10.dp)
+            ) { Text("📷") }
             Button(
                 enabled = !busy,
                 onClick = { submitEstimate() },
@@ -787,7 +958,7 @@ fun App(sp: SharedPreferences) {
         }
 
         LazyColumn(Modifier.weight(1f)) {
-            if (list.isEmpty()) {
+            if (mealList.isEmpty()) {
                 item {
                     Text(
                         "Ancora niente. Descrivi cosa hai mangiato oppure premi + per aggiungere manualmente.",
@@ -796,7 +967,7 @@ fun App(sp: SharedPreferences) {
                     )
                 }
             }
-            items(list, key = { it.id }) { e ->
+            items(mealList, key = { it.id }) { e ->
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -845,6 +1016,33 @@ fun App(sp: SharedPreferences) {
         )
     }
 
+    if (weightDialog) {
+        var weightText by remember { mutableStateOf(fmtEdit(weights[k] ?: cfg.w)) }
+        AlertDialog(
+            onDismissRequest = { weightDialog = false },
+            title = { Text("Peso del $k") },
+            text = { Field("Peso (kg)", weightText, { weightText = it }, num = true, ime = ImeAction.Done) },
+            confirmButton = {
+                TextButton(onClick = {
+                    val value = weightText.replace(',', '.').toDoubleOrNull()
+                    if (value != null) {
+                        val updatedWeights = weights + (k to value.coerceIn(30.0, 350.0))
+                        weights = updatedWeights
+                        saveWeights(sp, updatedWeights)
+                        if (k == LocalDate.now().toString()) {
+                            val updatedCfg = cfg.copy(w = value.coerceIn(30.0, 350.0), profileUpdatedAt = System.currentTimeMillis())
+                            cfg = updatedCfg
+                            saveCfg(sp, updatedCfg)
+                        }
+                        triggerSync(currentWeights = updatedWeights)
+                    }
+                    weightDialog = false
+                }) { Text("Salva") }
+            },
+            dismissButton = { TextButton(onClick = { weightDialog = false }) { Text("Annulla") } }
+        )
+    }
+
     if (dlg) {
         SettingsDialog(
             c = cfg,
@@ -864,6 +1062,7 @@ fun App(sp: SharedPreferences) {
     editEntry?.let { targetEntry ->
         EntryDialog(
             initial = targetEntry,
+            defaultMeal = selectedMeal,
             onSave = { updated ->
                 val updatedLog = log + (k to list.map { if (it.id == updated.id) updated else it })
                 log = updatedLog
@@ -878,6 +1077,7 @@ fun App(sp: SharedPreferences) {
     if (addManual) {
         EntryDialog(
             initial = null,
+            defaultMeal = selectedMeal,
             onSave = { created ->
                 val updatedLog = log + (k to (list + created))
                 log = updatedLog
@@ -920,18 +1120,24 @@ fun Field(
 )
 
 @Composable
-fun EntryDialog(initial: Entry?, onSave: (Entry) -> Unit, onClose: () -> Unit) {
+fun EntryDialog(initial: Entry?, defaultMeal: String = "Pranzo", onSave: (Entry) -> Unit, onClose: () -> Unit) {
     var name by remember { mutableStateOf(initial?.name ?: "") }
     var kcal by remember { mutableStateOf(initial?.let { fmtEdit(it.kcal) } ?: "") }
     var p by remember { mutableStateOf(initial?.let { fmtEdit(it.p) } ?: "0") }
     var c by remember { mutableStateOf(initial?.let { fmtEdit(it.c) } ?: "0") }
     var f by remember { mutableStateOf(initial?.let { fmtEdit(it.f) } ?: "0") }
+    var meal by remember { mutableStateOf(initial?.meal?.takeIf { it in MEALS } ?: defaultMeal) }
 
     AlertDialog(
         onDismissRequest = onClose,
         title = { Text(if (initial == null) "Aggiungi alimento" else "Modifica alimento") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    MEALS.forEach { option ->
+                        FilterChip(meal == option, { meal = option }, { Text(option, fontSize = 12.sp) })
+                    }
+                }
                 Field("Nome alimento", name, { name = it })
                 Field("Calorie (kcal)", kcal, { kcal = it }, num = true)
                 Field("Proteine (g)", p, { p = it }, num = true)
@@ -948,7 +1154,8 @@ fun EntryDialog(initial: Entry?, onSave: (Entry) -> Unit, onClose: () -> Unit) {
                         kcal = max(0.0, kcal.replace(',', '.').toDoubleOrNull() ?: 0.0),
                         p = max(0.0, p.replace(',', '.').toDoubleOrNull() ?: 0.0),
                         c = max(0.0, c.replace(',', '.').toDoubleOrNull() ?: 0.0),
-                        f = max(0.0, f.replace(',', '.').toDoubleOrNull() ?: 0.0)
+                        f = max(0.0, f.replace(',', '.').toDoubleOrNull() ?: 0.0),
+                        meal = meal
                     )
                 )
             }) { Text("Salva") }
@@ -962,6 +1169,7 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
     var key by remember { mutableStateOf(c.key) }
     var showKey by remember { mutableStateOf(false) }
     var model by remember { mutableStateOf(c.model) }
+    var visionModel by remember { mutableStateOf(c.visionModel) }
     var url by remember { mutableStateOf(c.url) }
     var male by remember { mutableStateOf(c.male) }
     var age by remember { mutableStateOf(c.age.toString()) }
@@ -992,6 +1200,7 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                     }
                 )
                 Field("Modello", model, { model = it })
+                Field("Modello Vision (foto)", visionModel, { visionModel = it })
                 Field("Endpoint (compatibile OpenAI)", url, { url = it })
 
                 HorizontalDivider(color = Ln, modifier = Modifier.padding(vertical = 4.dp))
@@ -1054,6 +1263,7 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                     Cfg(
                         key = key.trim(),
                         model = model.trim().ifBlank { "llama-3.3-70b-versatile" },
+                        visionModel = visionModel.trim().ifBlank { "meta-llama/llama-4-scout-17b-16e-instruct" },
                         url = url.trim().ifBlank { "https://api.groq.com/openai/v1/chat/completions" },
                         male = male,
                         age = (age.toIntOrNull() ?: c.age).coerceIn(10, 120),
