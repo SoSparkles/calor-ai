@@ -273,7 +273,8 @@ export function EntryModal({ open, entry, defaultMeal, onClose, onSave }) {
       kcal: Math.max(0, Number(form.kcal) || 0),
       p: Math.max(0, Number(form.p) || 0),
       c: Math.max(0, Number(form.c) || 0),
-      f: Math.max(0, Number(form.f) || 0)
+      f: Math.max(0, Number(form.f) || 0),
+      updatedAt: Date.now()
     });
   }
 

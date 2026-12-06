@@ -145,7 +145,8 @@ async function callOpenAiCompatible(cfg, model, messages, meal) {
     p: Math.max(0, Number(o.p) || 0),
     c: Math.max(0, Number(o.c) || 0),
     f: Math.max(0, Number(o.f) || 0),
-    meal: MEALS.includes(meal) ? meal : 'Pranzo'
+    meal: MEALS.includes(meal) ? meal : 'Pranzo',
+    updatedAt: Date.now()
   }));
 }
 

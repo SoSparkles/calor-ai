@@ -54,6 +54,7 @@ struct ContentView: View {
     @State private var statusIsInfo: Bool = false
     @State private var busy: Bool = false
     @State private var isSyncing: Bool = false
+    @State private var syncTask: Task<Void, Never>? = nil
 
     @State private var settingsOpen: Bool = false
     @State private var entryModalOpen: Bool = false
@@ -646,6 +647,19 @@ struct ContentView: View {
     }
 
     private func runSync(manual: Bool) async {
+        syncTask?.cancel()
+        if !manual {
+            syncTask = Task {
+                try? await Task.sleep(nanoseconds: 4_000_000_000)
+                guard !Task.isCancelled else { return }
+                await performSync(manual: false)
+            }
+            return
+        }
+        await performSync(manual: true)
+    }
+
+    private func performSync(manual: Bool) async {
         guard !isSyncing else { return }
         isSyncing = true
         do {

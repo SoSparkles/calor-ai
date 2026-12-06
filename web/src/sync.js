@@ -23,7 +23,8 @@ export function loadLocalState() {
     if (Array.isArray(items)) {
       log[day] = items.map(e => ({
         ...e,
-        meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo'
+        meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo',
+        updatedAt: Number(e.updatedAt) || 0
       }));
     }
   });
@@ -44,7 +45,8 @@ export function loadLocalState() {
 }
 
 export function saveLocalState({ cfg, log, weights, deletedIds }) {
-  localStorage.setItem('calorai_cfg', JSON.stringify(cfg));
+  const storedCfg = { ...cfg, key: '', ghToken: '' };
+  localStorage.setItem('calorai_cfg', JSON.stringify(storedCfg));
   localStorage.setItem('calorai_log', JSON.stringify(log));
   localStorage.setItem('calorai_weights', JSON.stringify(weights));
   localStorage.setItem('calorai_del', JSON.stringify([...deletedIds].slice(-500)));
@@ -168,12 +170,14 @@ export async function syncWithGitHub(currentState, onStatus) {
         const byId = new Map();
         (rLog[day] || []).forEach(e => {
           if (!mergedDeleted.has(e.id)) {
-            byId.set(e.id, { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo' });
+            byId.set(e.id, { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo', updatedAt: Number(e.updatedAt) || 0 });
           }
         });
         (currentState.log[day] || []).forEach(e => {
           if (!mergedDeleted.has(e.id)) {
-            byId.set(e.id, { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo' });
+            const local = { ...e, meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo', updatedAt: Number(e.updatedAt) || 0 };
+            const existing = byId.get(e.id);
+            if (!existing || local.updatedAt >= existing.updatedAt) byId.set(e.id, local);
           }
         });
         if (byId.size > 0) nextLog[day] = Array.from(byId.values());

@@ -59,8 +59,9 @@ struct Entry: Identifiable, Codable, Equatable {
     var c: Double
     var f: Double
     var meal: String
+    var updatedAt: Int64
 
-    init(id: Int64, name: String, kcal: Double, p: Double, c: Double, f: Double, meal: String = "Pranzo") {
+    init(id: Int64, name: String, kcal: Double, p: Double, c: Double, f: Double, meal: String = "Pranzo", updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)) {
         self.id = id
         self.name = name
         self.kcal = kcal
@@ -68,6 +69,7 @@ struct Entry: Identifiable, Codable, Equatable {
         self.c = c
         self.f = f
         self.meal = MEALS.contains(meal) ? meal : "Pranzo"
+        self.updatedAt = updatedAt
     }
 
     init(from decoder: Decoder) throws {
@@ -80,6 +82,7 @@ struct Entry: Identifiable, Codable, Equatable {
         f = try container.decode(Double.self, forKey: .f)
         let rawMeal = try container.decodeIfPresent(String.self, forKey: .meal) ?? "Pranzo"
         meal = MEALS.contains(rawMeal) ? rawMeal : "Pranzo"
+        updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
     }
 }
 
@@ -176,13 +179,36 @@ final class LocalStorage {
     static func loadCfg() -> Cfg {
         guard let data = UserDefaults.standard.data(forKey: cfgKey),
               let decoded = try? JSONDecoder().decode(Cfg.self, from: data) else {
-            return Cfg()
+            var defaults = Cfg()
+            defaults.key = KeychainService.load(account: "api_key")
+            defaults.ghToken = KeychainService.load(account: "github_pat")
+            return defaults
         }
-        return decoded
+        var cfg = decoded
+        let secureKey = KeychainService.load(account: "api_key")
+        let securePat = KeychainService.load(account: "github_pat")
+        cfg.key = secureKey.isEmpty ? decoded.key : secureKey
+        cfg.ghToken = securePat.isEmpty ? decoded.ghToken : securePat
+        if !decoded.key.isEmpty || !decoded.ghToken.isEmpty {
+            KeychainService.save(cfg.key, account: "api_key")
+            KeychainService.save(cfg.ghToken, account: "github_pat")
+            var clean = cfg
+            clean.key = ""
+            clean.ghToken = ""
+            if let data = try? JSONEncoder().encode(clean) {
+                UserDefaults.standard.set(data, forKey: cfgKey)
+            }
+        }
+        return cfg
     }
 
     static func saveCfg(_ cfg: Cfg) {
-        if let data = try? JSONEncoder().encode(cfg) {
+        KeychainService.save(cfg.key, account: "api_key")
+        KeychainService.save(cfg.ghToken, account: "github_pat")
+        var stored = cfg
+        stored.key = ""
+        stored.ghToken = ""
+        if let data = try? JSONEncoder().encode(stored) {
             UserDefaults.standard.set(data, forKey: cfgKey)
         }
     }
@@ -330,6 +356,9 @@ enum GistSyncService {
             }
             for item in (localLog[day] ?? []) where !mergedDeleted.contains(item.id) {
                 if byId[item.id] == nil { orderedIds.append(item.id) }
+                if let existing = byId[item.id], item.updatedAt < existing.updatedAt {
+                    continue
+                }
                 byId[item.id] = item
             }
             let dayList = orderedIds.compactMap { byId[$0] }

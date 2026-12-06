@@ -12,6 +12,7 @@ import { loadLocalState, saveLocalState, syncWithGitHub } from './sync.js';
 import { CalorieRing, HistoryCharts } from './components/SummaryCharts.jsx';
 import { MealGroupCard } from './components/MealGroupCard.jsx';
 import { SettingsModal, EntryModal, WeightModal } from './components/Modals.jsx';
+import { loadSecrets, saveSecrets } from './secret-store.js';
 
 export default function App() {
   const [store, setStore] = useState(() => loadLocalState());
@@ -28,6 +29,7 @@ export default function App() {
 
   const [isSyncing, setIsSyncing] = useState(false);
   const syncLockRef = useRef(false);
+  const syncTimerRef = useRef(null);
   const [syncState, setSyncState] = useState('');
   const [syncText, setSyncText] = useState('Sync non configurato');
 
@@ -36,6 +38,25 @@ export default function App() {
   const [editingEntry, setEditingEntry] = useState(null);
   const [weightModalOpen, setWeightModalOpen] = useState(false);
   const photoInputRef = useRef(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadSecrets().then(secrets => {
+      if (cancelled) return;
+      const legacyKey = storeRef.current.cfg.key || '';
+      const legacyToken = storeRef.current.cfg.ghToken || '';
+      const key = secrets.key || legacyKey;
+      const ghToken = secrets.ghToken || legacyToken;
+      if (legacyKey || legacyToken) {
+        saveSecrets({ key, ghToken });
+      }
+      const nextCfg = { ...storeRef.current.cfg, key, ghToken };
+      const nextStore = { ...storeRef.current, cfg: nextCfg };
+      saveLocalState(nextStore);
+      setStore(nextStore);
+    });
+    return () => { cancelled = true; };
+  }, []);
 
   const setMsg = useCallback((text, isInfo = false) => {
     setStatusMsg(text);
@@ -49,6 +70,15 @@ export default function App() {
 
   const triggerSync = useCallback(
     async (manual = false, explicitStore = null) => {
+      if (!manual) {
+        if (syncTimerRef.current) clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = setTimeout(() => triggerSync(true, explicitStore), 4000);
+        return;
+      }
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+        syncTimerRef.current = null;
+      }
       if (syncLockRef.current) return;
       syncLockRef.current = true;
       setIsSyncing(true);
@@ -239,6 +269,7 @@ export default function App() {
   }
 
   function handleSaveSettings(newCfg) {
+    saveSecrets({ key: newCfg.key || '', ghToken: newCfg.ghToken || '' });
     const nextStore = {
       ...storeRef.current,
       cfg: newCfg
