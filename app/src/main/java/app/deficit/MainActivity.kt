@@ -27,6 +27,7 @@ import androidx.core.content.FileProvider
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -851,7 +852,7 @@ fun App(sp: SharedPreferences) {
                 val label = if (day == LocalDate.now()) "Oggi"
                 else day.format(DateTimeFormatter.ofPattern("EEE d MMM", Locale.ITALIAN))
                     .replaceFirstChar { it.titlecase(Locale.ITALIAN) }
-                Text(label, color = Tx, fontSize = 17.sp)
+                Text(label, color = MaterialTheme.colorScheme.onBackground, fontSize = 17.sp)
             }
             TextButton({ day = day.plusDays(1); if (!busy) msg = "" }) { Text("›", fontSize = 22.sp) }
             if (cfg.ghToken.isNotBlank()) {
@@ -883,14 +884,21 @@ fun App(sp: SharedPreferences) {
                 drawArc(ringProgressColor, -90f, 360f * progress, false, tl, s, style = Stroke(w, cap = StrokeCap.Round))
             }
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(nInt(abs(rem)), fontSize = 42.sp, fontFamily = FontFamily.Serif, fontWeight = FontWeight.SemiBold)
-                Text(if (over) "kcal oltre l’obiettivo" else "kcal rimaste", color = Mt, fontSize = 13.sp)
+                Text(
+                    nInt(abs(rem)),
+                    fontSize = if (abs(rem) >= 1000) 34.sp else 42.sp,
+                    fontFamily = FontFamily.Serif,
+                    fontWeight = FontWeight.SemiBold,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    maxLines = 1
+                )
+                Text(if (over) "kcal oltre l’obiettivo" else "kcal rimaste", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             }
         }
 
         Text(
             "Obiettivo ${nInt(t.t)} kcal · mantenimento ${n(t.tdee)}" + if (t.clamped) " · limitato al minimo" else "",
-            color = Mt,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             fontSize = 13.sp,
             textAlign = TextAlign.Center,
             modifier = Modifier.padding(vertical = 8.dp)
@@ -905,15 +913,15 @@ fun App(sp: SharedPreferences) {
                     tonalElevation = 2.dp
                 ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${n(v)} g", fontWeight = FontWeight.SemiBold)
-                        Text(l, color = Mt, fontSize = 12.sp)
+                        Text("${n(v)} g", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text(l, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                 }
             }
         }
 
         Row(
-            Modifier.fillMaxWidth().padding(bottom = 8.dp),
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(bottom = 8.dp),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             MEALS.forEach { meal ->
@@ -925,49 +933,53 @@ fun App(sp: SharedPreferences) {
             }
         }
 
-        Row(
+        Column(
             Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Field(
                 l = "Cosa hai mangiato?",
                 v = q,
                 on = { q = it; if (!busy && msg.isNotEmpty()) msg = "" },
-                mod = Modifier.weight(1f),
+                mod = Modifier.fillMaxWidth(),
                 ime = ImeAction.Send,
                 onDone = { submitEstimate() }
             )
-            OutlinedButton(
-                enabled = !busy,
-                onClick = { galleryLauncher.launch("image/*") },
-                shape = MaterialTheme.shapes.large,
-                contentPadding = PaddingValues(horizontal = 10.dp)
-            ) { Text("Foto") }
-            OutlinedButton(
-                enabled = !busy,
-                onClick = {
-                    if (context is MainActivity && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
-                        cameraLauncher.launch(null)
-                    } else {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    }
-                },
-                shape = MaterialTheme.shapes.large,
-                contentPadding = PaddingValues(horizontal = 10.dp)
-            ) { Text("📷") }
-            Button(
-                enabled = !busy,
-                onClick = { submitEstimate() },
-                shape = MaterialTheme.shapes.large,
-                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
-            ) { Text("Stima") }
-            OutlinedButton(
-                enabled = !busy,
-                onClick = { addManual = true },
-                shape = MaterialTheme.shapes.large,
-                contentPadding = PaddingValues(horizontal = 12.dp)
-            ) { Text("+") }
+            Row(
+                Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { galleryLauncher.launch("image/*") },
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) { Text("Foto") }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = {
+                        if (context is MainActivity && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) {
+                            cameraLauncher.launch(null)
+                        } else {
+                            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        }
+                    },
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) { Text("📷") }
+                Button(
+                    enabled = !busy,
+                    onClick = { submitEstimate() },
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 12.dp)
+                ) { Text("Stima") }
+                OutlinedButton(
+                    enabled = !busy,
+                    onClick = { addManual = true },
+                    shape = MaterialTheme.shapes.large,
+                    contentPadding = PaddingValues(horizontal = 12.dp)
+                ) { Text("+") }
+            }
         }
 
         if (msg.isNotEmpty()) {
@@ -986,7 +998,7 @@ fun App(sp: SharedPreferences) {
                 item {
                     Text(
                         "Ancora niente. Descrivi cosa hai mangiato oppure premi + per aggiungere manualmente.",
-                        color = Mt,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.padding(20.dp)
                     )
                 }
@@ -1001,7 +1013,7 @@ fun App(sp: SharedPreferences) {
                 ) {
                     Column(Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        Text("P ${n(e.p)} · C ${n(e.c)} · G ${n(e.f)}", color = Mt, fontSize = 12.sp)
+                        Text("P ${n(e.p)} · C ${n(e.c)} · G ${n(e.f)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Text("${n(e.kcal)} kcal", fontWeight = FontWeight.SemiBold)
                     TextButton({
@@ -1010,7 +1022,7 @@ fun App(sp: SharedPreferences) {
                         log = updatedLog; saveLog(sp, updatedLog)
                         deletedIds = updatedDel; saveDeleted(sp, updatedDel)
                         triggerSync(currentLog = updatedLog, currentDeleted = updatedDel)
-                    }) { Text("Elimina", color = Mt) }
+                    }) { Text("Elimina", color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
                 HorizontalDivider(color = Ln)
             }
@@ -1133,6 +1145,17 @@ fun Field(
     singleLine = true,
     trailingIcon = trailing,
     visualTransformation = if (pw) PasswordVisualTransformation() else VisualTransformation.None,
+    colors = OutlinedTextFieldDefaults.colors(
+        focusedTextColor = MaterialTheme.colorScheme.onSurface,
+        unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+        focusedContainerColor = MaterialTheme.colorScheme.surface,
+        unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+        focusedLabelColor = MaterialTheme.colorScheme.primary,
+        unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        focusedBorderColor = MaterialTheme.colorScheme.primary,
+        unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+        cursorColor = MaterialTheme.colorScheme.primary
+    ),
     keyboardOptions = KeyboardOptions(
         keyboardType = if (num) KeyboardType.Decimal else KeyboardType.Text,
         imeAction = ime
@@ -1157,7 +1180,7 @@ fun EntryDialog(initial: Entry?, defaultMeal: String = "Pranzo", onSave: (Entry)
         title = { Text(if (initial == null) "Aggiungi alimento" else "Modifica alimento") },
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     MEALS.forEach { option ->
                         FilterChip(meal == option, { meal = option }, { Text(option, fontSize = 12.sp) })
                     }
@@ -1276,7 +1299,7 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                 Field("Deficit giornaliero (kcal)", def, { def = it }, num = true, ime = ImeAction.Done)
                 Text(
                     "Obiettivo minimo: 1.200 kcal (donna) o 1.500 kcal (uomo). Le stime IA sono approssimative.",
-                    color = Mt,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     fontSize = 12.sp
                 )
             }
