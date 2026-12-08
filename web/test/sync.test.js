@@ -141,6 +141,54 @@ test('invalid remote JSON aborts sync without patching the Gist', async t => {
   assert.equal(patched, false);
 });
 
+test('sync merges newer macro targets and saved-food deletions', async t => {
+  const previousFetch = globalThis.fetch;
+  const previousStorage = globalThis.localStorage;
+  const storage = new MemoryStorage();
+  globalThis.localStorage = storage;
+  let gistGets = 0;
+  let uploaded;
+  const remote = JSON.stringify({
+    version: 2,
+    macroTargetsUpdatedAt: 100,
+    macroTargets: { p: 100, c: 200, f: 60 },
+    savedFoods: {
+      'meal|100|10|20|5': { name: 'Meal', kcal: 100, p: 10, c: 20, f: 5, updatedAt: 100, deleted: false }
+    },
+    log: {},
+    weights: {},
+    deletedIds: []
+  });
+  globalThis.fetch = async (_url, options = {}) => {
+    if (options.method === 'PATCH') {
+      uploaded = JSON.parse(options.body);
+      return new Response('{}', { status: 200 });
+    }
+    gistGets += 1;
+    if (gistGets === 1) return new Response('{}', { status: 200 });
+    return gistResponse(remote, '"etag"');
+  };
+  t.after(() => {
+    globalThis.fetch = previousFetch;
+    globalThis.localStorage = previousStorage;
+  });
+
+  const local = state();
+  local.cfg.macroTargets = { p: 140, c: 240, f: 80 };
+  local.cfg.macroTargetsUpdatedAt = 150;
+  local.savedFoods = {
+    'meal|100|10|20|5': { name: 'Meal', kcal: 100, p: 10, c: 20, f: 5, updatedAt: 200, deleted: true }
+  };
+  const result = await syncWithGitHub(local, () => {});
+  const uploadedPayload = JSON.parse(uploaded.files['calorai_sync.json'].content);
+
+  assert.deepEqual(result.cfg.macroTargets, local.cfg.macroTargets);
+  assert.equal(result.savedFoods['meal|100|10|20|5'].deleted, true);
+  assert.deepEqual(uploadedPayload.macroTargets, local.cfg.macroTargets);
+  assert.equal(uploadedPayload.savedFoods['meal|100|10|20|5'].deleted, true);
+  assert.equal(JSON.parse(storage.getItem('calorai_saved_foods'))['meal|100|10|20|5'].deleted, true);
+});
+
 test('AI endpoints require HTTPS and response parsing bounds finite nutrition values', async t => {
   const previousFetch = globalThis.fetch;
   let calls = 0;

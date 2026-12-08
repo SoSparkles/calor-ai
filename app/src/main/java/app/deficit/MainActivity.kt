@@ -411,7 +411,13 @@ private fun httpRequest(
     }
 }
 
-private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: Map<String, WeightRecord>, deletedIds: Set<Long>): String {
+private fun buildSyncPayload(
+    cfg: Cfg,
+    log: Map<String, List<Entry>>,
+    weights: Map<String, WeightRecord>,
+    deletedIds: Set<Long>,
+    savedFoods: JSONObject? = null
+): String {
     val root = JSONObject()
         .put("version", 2)
         .put("updatedAt", System.currentTimeMillis())
@@ -434,6 +440,7 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: M
                 .put("c", cfg.macroCarbsTarget)
                 .put("f", cfg.macroFatTarget)
         )
+    savedFoods?.let { root.put("savedFoods", it) }
     val logObj = JSONObject()
     log.forEach { (k, list) ->
         if (list.isNotEmpty()) {
@@ -521,8 +528,16 @@ suspend fun syncWithGist(
         } catch (e: org.json.JSONException) {
             error("Il JSON remoto del Gist non è valido: sync interrotto per evitare la perdita dello storico.")
         }
-        if (!rJson.has("version") && !rJson.has("profile") && !rJson.has("macroTargets") && !rJson.has("log") && !rJson.has("weights") && !rJson.has("deletedIds")) {
+        if (!rJson.has("version") && !rJson.has("profile") && !rJson.has("macroTargets") && !rJson.has("savedFoods") && !rJson.has("log") && !rJson.has("weights") && !rJson.has("deletedIds")) {
             error("Formato Gist non riconosciuto; sync interrotto per proteggere lo storico.")
+        }
+        if ((rJson.has("profile") && rJson.optJSONObject("profile") == null) ||
+            (rJson.has("log") && rJson.optJSONObject("log") == null) ||
+            (rJson.has("weights") && rJson.optJSONObject("weights") == null) ||
+            (rJson.has("macroTargets") && rJson.optJSONObject("macroTargets") == null) ||
+            (rJson.has("savedFoods") && rJson.optJSONObject("savedFoods") == null) ||
+            (rJson.has("deletedIds") && rJson.optJSONArray("deletedIds") == null)) {
+            error("Formato Gist non valido; sync interrotto per proteggere lo storico.")
         }
 
         var mergedCfg = cfg.copy(gistId = activeGistId)
@@ -612,7 +627,13 @@ suspend fun syncWithGist(
         }
 
         val trimmedDeleted = mergedDeleted.toList().takeLast(500).toSet()
-        val finalPayload = buildSyncPayload(mergedCfg, mergedLog, mergedWeights, trimmedDeleted)
+        val finalPayload = buildSyncPayload(
+            mergedCfg,
+            mergedLog,
+            mergedWeights,
+            trimmedDeleted,
+            savedFoods = rJson.optJSONObject("savedFoods")
+        )
         val patchBody = JSONObject()
             .put("files", JSONObject().put(SYNC_FILENAME, JSONObject().put("content", finalPayload)))
         val patch = httpRequest(

@@ -218,6 +218,46 @@ private struct SyncMacroTargetsDTO: Codable {
     var f: Double
 }
 
+private indirect enum SyncJSONValue: Codable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: SyncJSONValue])
+    case array([SyncJSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let value = try decoder.singleValueContainer()
+        if value.decodeNil() {
+            self = .null
+        } else if let bool = try? value.decode(Bool.self) {
+            self = .bool(bool)
+        } else if let number = try? value.decode(Double.self) {
+            self = .number(number)
+        } else if let string = try? value.decode(String.self) {
+            self = .string(string)
+        } else if let object = try? value.decode([String: SyncJSONValue].self) {
+            self = .object(object)
+        } else if let array = try? value.decode([SyncJSONValue].self) {
+            self = .array(array)
+        } else {
+            throw DecodingError.dataCorruptedError(in: value, debugDescription: "Valore JSON non valido.")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var value = encoder.singleValueContainer()
+        switch self {
+        case .string(let item): try value.encode(item)
+        case .number(let item): try value.encode(item)
+        case .bool(let item): try value.encode(item)
+        case .object(let item): try value.encode(item)
+        case .array(let item): try value.encode(item)
+        case .null: try value.encodeNil()
+        }
+    }
+}
+
 private struct SyncPayloadDTO: Codable {
     var version: Int?
     var updatedAt: Int64?
@@ -225,6 +265,7 @@ private struct SyncPayloadDTO: Codable {
     var profile: SyncProfileDTO?
     var macroTargetsUpdatedAt: Int64?
     var macroTargets: SyncMacroTargetsDTO?
+    var savedFoods: [String: SyncJSONValue]?
     var log: [String: [Entry]]?
     var weights: [String: WeightRecord]?
     var deletedIds: [Int64]?
@@ -415,7 +456,7 @@ enum GistSyncService {
                 throw SyncError(message: "Contenuto Gist non leggibile.")
             }
             let remote = try JSONDecoder().decode(SyncPayloadDTO.self, from: contentData)
-            guard remote.version != nil || remote.profile != nil || remote.log != nil || remote.weights != nil || remote.deletedIds != nil else {
+            guard remote.version != nil || remote.profile != nil || remote.macroTargets != nil || remote.log != nil || remote.weights != nil || remote.deletedIds != nil else {
                 throw SyncError(message: "Formato Gist non riconosciuto; sync interrotto per proteggere lo storico.")
             }
 
@@ -423,14 +464,36 @@ enum GistSyncService {
             mergedCfg.gistId = activeGistId
             var mergedDeleted = localDeleted
             mergedDeleted.formUnion(remote.deletedIds ?? [])
-            if let profile = remote.profile, (remote.profileUpdatedAt ?? 0) > mergedCfg.profileUpdatedAt {
+            if let profile = remote.profile {
+                let profileUpdatedAt = remote.profileUpdatedAt ?? 0
+                guard (10...120).contains(profile.age),
+                      (100...250).contains(profile.h),
+                      profile.w.isFinite, (30...350).contains(profile.w),
+                      profile.act.isFinite, (1...3).contains(profile.act),
+                      (0...2500).contains(profile.def),
+                      profileUpdatedAt >= 0 else {
+                    throw SyncError(message: "Il profilo remoto non è valido; sync interrotto per proteggere i dati.")
+                }
+                if profileUpdatedAt > mergedCfg.profileUpdatedAt {
                 mergedCfg.male = profile.male
                 mergedCfg.age = profile.age
                 mergedCfg.h = profile.h
                 mergedCfg.w = profile.w
                 mergedCfg.act = profile.act
                 mergedCfg.def = profile.def
-                mergedCfg.profileUpdatedAt = remote.profileUpdatedAt ?? mergedCfg.profileUpdatedAt
+                    mergedCfg.profileUpdatedAt = profileUpdatedAt
+                }
+            }
+            if let targets = remote.macroTargets {
+                let updatedAt = remote.macroTargetsUpdatedAt ?? 0
+                guard [targets.p, targets.c, targets.f].allSatisfy({ $0.isFinite && (0...2000).contains($0) }),
+                      updatedAt >= 0 else {
+                    throw SyncError(message: "Gli obiettivi macro remoti non sono validi; sync interrotto per proteggere i dati.")
+                }
+                if updatedAt > mergedCfg.macroTargetsUpdatedAt {
+                    mergedCfg.macroTargets = MacroTargets(p: targets.p, c: targets.c, f: targets.f)
+                    mergedCfg.macroTargetsUpdatedAt = updatedAt
+                }
             }
             let remoteLog = remote.log ?? [:]
             var mergedLog: [String: [Entry]] = [:]
@@ -451,13 +514,24 @@ enum GistSyncService {
             }
 
             var mergedWeights = remote.weights ?? [:]
+            for record in mergedWeights.values {
+                guard record.value.isFinite, (30...350).contains(record.value), record.updatedAt >= 0 else {
+                    throw SyncError(message: "Il Gist contiene una pesata non valida; sync interrotto per proteggere lo storico.")
+                }
+            }
             for (day, local) in localWeights {
                 if let existing = mergedWeights[day], existing.updatedAt > local.updatedAt { continue }
                 mergedWeights[day] = local
             }
 
             let trimmedDeleted = Set(Array(mergedDeleted).suffix(500))
-            let finalPayload = try encodePayload(cfg: mergedCfg, log: mergedLog, weights: mergedWeights, deleted: trimmedDeleted)
+            let finalPayload = try encodePayload(
+                cfg: mergedCfg,
+                log: mergedLog,
+                weights: mergedWeights,
+                deleted: trimmedDeleted,
+                savedFoods: remote.savedFoods
+            )
             let patchObj: [String: Any] = ["files": [SYNC_FILENAME: ["content": finalPayload]]]
             let patchData = try JSONSerialization.data(withJSONObject: patchObj)
             let patch = try await githubRequest(
@@ -544,7 +618,13 @@ enum GistSyncService {
         return content
     }
 
-    private static func encodePayload(cfg: Cfg, log: [String: [Entry]], weights: [String: WeightRecord], deleted: Set<Int64>) throws -> String {
+    private static func encodePayload(
+        cfg: Cfg,
+        log: [String: [Entry]],
+        weights: [String: WeightRecord],
+        deleted: Set<Int64>,
+        savedFoods: [String: SyncJSONValue]? = nil
+    ) throws -> String {
         let dto = SyncPayloadDTO(
             version: 2,
             updatedAt: Int64(Date().timeIntervalSince1970 * 1000.0),
@@ -552,6 +632,7 @@ enum GistSyncService {
             profile: SyncProfileDTO(male: cfg.male, age: cfg.age, h: cfg.h, w: cfg.w, act: cfg.act, def: cfg.def),
             macroTargetsUpdatedAt: cfg.macroTargetsUpdatedAt,
             macroTargets: SyncMacroTargetsDTO(p: cfg.macroTargets.p, c: cfg.macroTargets.c, f: cfg.macroTargets.f),
+            savedFoods: savedFoods,
             log: log.filter { !$0.value.isEmpty },
             weights: weights,
             deletedIds: Array(deleted).suffix(500).map { $0 }
@@ -559,6 +640,11 @@ enum GistSyncService {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(dto)
-        return String(data: data, encoding: .utf8) ?? "{}"
+        guard var payload = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            throw SyncError(message: "Impossibile serializzare i dati di sincronizzazione.")
+        }
+        if savedFoods == nil { payload.removeValue(forKey: "savedFoods") }
+        let payloadData = try JSONSerialization.data(withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+        return String(data: payloadData, encoding: .utf8) ?? "{}"
     }
 }
