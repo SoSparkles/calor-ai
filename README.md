@@ -7,8 +7,8 @@ Applicazione multi-piattaforma per gestire il deficit calorico, i macronutrienti
 - **Diario giornaliero e fasce pasto**: organizzazione per *Colazione*, *Pranzo*, *Cena* e *Spuntino* con inserimento/modifica manuale e navigazione tra i giorni.
 - **Fabbisogno e andamento**: calcolo BMR e TDEE con formula di Mifflin-St Jeor, anello calorico giornaliero e grafici a **7 e 30 giorni** per calorie e peso corporeo.
 - **Obiettivi macro**: imposta i target giornalieri di proteine, carboidrati e grassi; i target si sincronizzano tra Web, Android e iOS.
-- **Alimenti salvati e codici a barre (Web)**: reinserisci gli alimenti preferiti senza stima IA oppure cerca i valori nutrizionali di un prodotto con EAN/UPC tramite Open Food Facts.
-- **Backup storico (Web)**: esporta un backup JSON senza credenziali, ripristinalo in seguito o scarica lo storico in CSV.
+- **Alimenti salvati e codici a barre (Web)**: reinserisci gli alimenti preferiti senza stima IA oppure scansiona con la fotocamera o inserisci un codice EAN/UPC per cercare i valori nutrizionali su Open Food Facts.
+- **Backup storico (Web)**: dalle **Impostazioni** esporta un backup JSON senza credenziali, ripristinalo in seguito o scarica lo storico in CSV.
 - **Sync privato tra dispositivi**: inserendo un Personal Access Token (PAT) GitHub con permesso `gist`, i dati si sincronizzano automaticamente tramite un Gist privato (`calorai_sync.json`), senza server esterni.
 - Gli endpoint IA personalizzati devono usare HTTPS; HTTP è accettato solo per `localhost` durante lo sviluppo.
 

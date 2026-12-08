@@ -4,7 +4,8 @@ export function BarcodeLookupModal({ open, onClose, onLookup, busy = false }) {
   const dialogRef = useRef(null);
   const videoRef = useRef(null);
   const streamRef = useRef(null);
-  const frameRef = useRef(null);
+  const controlsRef = useRef(null);
+  const scanGenerationRef = useRef(0);
   const [code, setCode] = useState('');
   const [grams, setGrams] = useState('100');
   const [scannerAvailable, setScannerAvailable] = useState(false);
@@ -18,7 +19,7 @@ export function BarcodeLookupModal({ open, onClose, onLookup, busy = false }) {
       setCode('');
       setGrams('100');
       setError('');
-      setScannerAvailable(Boolean(window.isSecureContext && 'BarcodeDetector' in window && navigator.mediaDevices?.getUserMedia));
+      setScannerAvailable(Boolean(window.isSecureContext && navigator.mediaDevices?.getUserMedia));
       if (!dialog.open) dialog.showModal();
     } else {
       stopCamera();
@@ -29,47 +30,48 @@ export function BarcodeLookupModal({ open, onClose, onLookup, busy = false }) {
   useEffect(() => () => stopCamera(), []);
 
   function stopCamera() {
-    if (frameRef.current) cancelAnimationFrame(frameRef.current);
-    frameRef.current = null;
-    streamRef.current?.getTracks().forEach(track => track.stop());
+    scanGenerationRef.current += 1;
+    controlsRef.current?.stop();
+    controlsRef.current = null;
+    const stream = streamRef.current || videoRef.current?.srcObject;
+    stream?.getTracks().forEach(track => track.stop());
     streamRef.current = null;
+    if (videoRef.current) videoRef.current.srcObject = null;
     setScanning(false);
   }
 
   async function startCamera() {
+    const scanGeneration = ++scanGenerationRef.current;
     setError('');
     try {
-      const detector = new window.BarcodeDetector({
-        formats: ['ean_13', 'ean_8', 'upc_a', 'upc_e', 'itf']
-      });
-      const stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: 'environment' } },
-        audio: false
-      });
-      streamRef.current = stream;
-      const video = videoRef.current;
-      video.srcObject = stream;
-      await video.play();
-      setScanning(true);
-      const scan = async () => {
-        if (!videoRef.current || !streamRef.current) return;
-        try {
-          const detections = await detector.detect(videoRef.current);
-          const detected = detections.find(result => result.rawValue);
-          if (detected) {
-            setCode(detected.rawValue);
-            stopCamera();
-            return;
-          }
-        } catch {
-          setError('Scansione non riuscita: inserisci il codice manualmente.');
+      const { BarcodeFormat, BrowserMultiFormatReader } = await import('@zxing/browser');
+      const reader = new BrowserMultiFormatReader();
+      reader.possibleFormats = [
+        BarcodeFormat.EAN_13,
+        BarcodeFormat.EAN_8,
+        BarcodeFormat.UPC_A,
+        BarcodeFormat.UPC_E,
+        BarcodeFormat.ITF
+      ];
+      const controls = await reader.decodeFromConstraints(
+        { video: { facingMode: { ideal: 'environment' } }, audio: false },
+        videoRef.current,
+        (result, _error, scannerControls) => {
+          if (!result || scanGeneration !== scanGenerationRef.current) return;
+          controlsRef.current = scannerControls;
+          setCode(result.getText());
           stopCamera();
-          return;
         }
-        frameRef.current = requestAnimationFrame(scan);
-      };
-      scan();
+      );
+      if (scanGeneration !== scanGenerationRef.current) {
+        controls.stop();
+        return;
+      }
+      controlsRef.current = controls;
+      streamRef.current = videoRef.current?.srcObject;
+      setScanning(true);
     } catch (scanError) {
+      if (scanGeneration !== scanGenerationRef.current) return;
       stopCamera();
       setError(scanError?.name === 'NotAllowedError'
         ? 'Accesso alla fotocamera negato. Inserisci il codice manualmente.'
@@ -95,7 +97,7 @@ export function BarcodeLookupModal({ open, onClose, onLookup, busy = false }) {
     >
       <h2 className="text-lg font-bold mb-2">Aggiungi da codice a barre</h2>
       <p className="text-xs text-mt mb-4">
-        Cerca il prodotto su Open Food Facts senza IA. Se supportata, puoi usare la scansione; altrimenti inserisci il codice.
+        Cerca il prodotto su Open Food Facts senza IA. Usa la fotocamera oppure inserisci il codice manualmente.
       </p>
       {scannerAvailable && (
         <div className="mb-4">

@@ -64,7 +64,6 @@ export default function App() {
   const [weightModalOpen, setWeightModalOpen] = useState(false);
   const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
   const [barcodeBusy, setBarcodeBusy] = useState(false);
-  const restoreInputRef = useRef(null);
   const photoInputRef = useRef(null);
 
   const setMsg = useCallback((text, isInfo = false) => {
@@ -631,25 +630,6 @@ export default function App() {
             onSelectDate={selectDate}
             onOpenWeight={() => setWeightModalOpen(true)}
           />
-          <section className="bg-sf border border-ln rounded-2xl p-4">
-            <h2 className="text-sm font-semibold mb-3">Backup ed esportazione</h2>
-            <div className="grid grid-cols-2 gap-2">
-              <button type="button" onClick={handleExportBackup} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
-                Scarica backup JSON
-              </button>
-              <button type="button" onClick={() => handleExportCsv('entries')} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
-                Esporta alimenti CSV
-              </button>
-              <button type="button" onClick={() => handleExportCsv('weights')} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
-                Esporta pesi CSV
-              </button>
-              <button type="button" onClick={() => restoreInputRef.current?.click()} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
-                Ripristina backup
-              </button>
-              <input ref={restoreInputRef} type="file" accept="application/json,.json" onChange={handleRestoreBackup} className="hidden" />
-            </div>
-            <p className="text-[11px] text-mt mt-2">Il backup non include token API o GitHub; il ripristino li conserva sul dispositivo.</p>
-          </section>
         </div>
 
         <div className="bg-sf border border-ln rounded-2xl p-5">
@@ -806,6 +786,9 @@ export default function App() {
         cfg={store.cfg}
         onClose={() => setSettingsOpen(false)}
         onSave={handleSaveSettings}
+        onExportBackup={handleExportBackup}
+        onExportCsv={handleExportCsv}
+        onRestoreBackup={handleRestoreBackup}
       />
 
       <EntryModal

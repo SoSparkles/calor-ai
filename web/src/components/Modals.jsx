@@ -1,8 +1,17 @@
 import { useEffect, useRef, useState } from 'react';
 import { MEALS, DEFAULT_CFG, nextId } from '../api.js';
 
-export function SettingsModal({ open, cfg, onClose, onSave }) {
+export function SettingsModal({
+  open,
+  cfg,
+  onClose,
+  onSave,
+  onExportBackup,
+  onExportCsv,
+  onRestoreBackup
+}) {
   const dlgRef = useRef(null);
+  const restoreInputRef = useRef(null);
   const [form, setForm] = useState({ ...DEFAULT_CFG });
 
   useEffect(() => {
@@ -57,7 +66,7 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
     <dialog
       ref={dlgRef}
       onClose={onClose}
-      className="bg-sf text-tx border border-ln rounded-2xl p-6 max-w-md w-[calc(100%-28px)] m-auto"
+      className="bg-sf text-tx border border-ln rounded-2xl p-6 max-w-md w-[calc(100%-28px)] max-h-[90vh] overflow-y-auto m-auto"
     >
       <h2 className="text-lg font-bold mb-3">Impostazioni CalorAI</h2>
       <form onSubmit={handleSubmit} className="space-y-3">
@@ -240,6 +249,50 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
             />
           </div>
         </div>
+
+        <div className="text-xs font-bold text-ac uppercase tracking-wider pt-2">
+          Backup ed esportazione
+        </div>
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={onExportBackup}
+            className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs"
+          >
+            Scarica backup JSON
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportCsv('entries')}
+            className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs"
+          >
+            Esporta alimenti CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => onExportCsv('weights')}
+            className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs"
+          >
+            Esporta pesi CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => restoreInputRef.current?.click()}
+            className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs"
+          >
+            Ripristina backup
+          </button>
+          <input
+            ref={restoreInputRef}
+            type="file"
+            accept="application/json,.json"
+            onChange={onRestoreBackup}
+            className="hidden"
+          />
+        </div>
+        <p className="text-xs text-mt">
+          Il backup non include token API o GitHub; il ripristino li conserva sul dispositivo.
+        </p>
 
         <p className="text-xs text-mt pt-1">
           I token sono salvati solo nel browser locale e non vengono mai caricati sul Gist.
