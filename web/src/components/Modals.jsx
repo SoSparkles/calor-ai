@@ -31,6 +31,13 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
       def: Math.min(2500, Math.max(0, Number(form.def) || 500))
     };
     const profileChanged = Object.keys(profile).some(key => profile[key] !== cfg[key]);
+    const macroTargets = Object.fromEntries(['p', 'c', 'f'].map(key => [
+      key,
+      Math.min(2000, Math.max(0, Number(form.macroTargets?.[key]) || 0))
+    ]));
+    const macroTargetsChanged = ['p', 'c', 'f'].some(key =>
+      macroTargets[key] !== Number(cfg.macroTargets?.[key] ?? DEFAULT_CFG.macroTargets[key])
+    );
     onSave({
       ...form,
       ghToken: (form.ghToken || '').trim(),
@@ -39,6 +46,8 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
       model: (form.model || '').trim() || DEFAULT_CFG.model,
       visionModel: (form.visionModel || '').trim() || DEFAULT_CFG.visionModel,
       url: (form.url || '').trim() || DEFAULT_CFG.url,
+      macroTargets,
+      macroTargetsUpdatedAt: macroTargetsChanged ? Date.now() : (cfg.macroTargetsUpdatedAt || 0),
       ...profile,
       profileUpdatedAt: profileChanged ? Date.now() : (cfg.profileUpdatedAt || 0)
     });
@@ -114,6 +123,32 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
               className="w-full bg-bg text-tx border border-ln focus:border-ac rounded-xl px-3 py-2 text-sm outline-none"
             />
           </div>
+        </div>
+        <div className="text-xs font-bold text-ac uppercase tracking-wider pt-2">
+          Obiettivi giornalieri macro
+        </div>
+        <div className="grid grid-cols-3 gap-2.5">
+          {[
+            ['p', 'Proteine (g)'],
+            ['c', 'Carboidrati (g)'],
+            ['f', 'Grassi (g)']
+          ].map(([key, label]) => (
+            <div key={key}>
+              <label className="block text-xs text-mt mb-1">{label}</label>
+              <input
+                type="number"
+                min="0"
+                max="2000"
+                step="1"
+                value={form.macroTargets?.[key] ?? DEFAULT_CFG.macroTargets[key]}
+                onChange={e => updateField('macroTargets', {
+                  ...form.macroTargets,
+                  [key]: e.target.value
+                })}
+                className="w-full bg-bg text-tx border border-ln focus:border-ac rounded-xl px-3 py-2 text-sm outline-none"
+              />
+            </div>
+          ))}
         </div>
         <div>
           <label className="block text-xs text-mt mb-1">
@@ -229,7 +264,7 @@ export function SettingsModal({ open, cfg, onClose, onSave }) {
   );
 }
 
-export function EntryModal({ open, entry, defaultMeal, onClose, onSave }) {
+export function EntryModal({ open, entry, defaultMeal, isSaved = false, onClose, onSave }) {
   const dlgRef = useRef(null);
   const [form, setForm] = useState({
     id: null,
@@ -255,14 +290,16 @@ export function EntryModal({ open, entry, defaultMeal, onClose, onSave }) {
           kcal: '',
           p: 0,
           c: 0,
-          f: 0
+          f: 0,
+          saveAsFavorite: false
         });
       }
+      if (entry) setForm(prev => ({ ...prev, saveAsFavorite: isSaved }));
       if (!dlg.open) dlg.showModal();
     } else if (dlg.open) {
       dlg.close();
     }
-  }, [open, entry, defaultMeal]);
+  }, [open, entry, defaultMeal, isSaved]);
 
   function updateField(key, value) {
     setForm(prev => ({ ...prev, [key]: value }));
@@ -279,7 +316,7 @@ export function EntryModal({ open, entry, defaultMeal, onClose, onSave }) {
       c: Math.max(0, Number(form.c) || 0),
       f: Math.max(0, Number(form.f) || 0),
       updatedAt: Date.now()
-    });
+    }, Boolean(form.saveAsFavorite));
   }
 
   return (
@@ -361,6 +398,15 @@ export function EntryModal({ open, entry, defaultMeal, onClose, onSave }) {
             />
           </div>
         </div>
+        <label className="flex items-center gap-2 text-sm text-mt">
+          <input
+            type="checkbox"
+            checked={Boolean(form.saveAsFavorite)}
+            onChange={e => updateField('saveAsFavorite', e.target.checked)}
+            className="accent-ac"
+          />
+          Salva tra gli alimenti frequenti
+        </label>
         <div className="flex justify-end gap-2 pt-3">
           <button
             type="button"

@@ -1,6 +1,6 @@
 import { fmtNum } from '../api.js';
 
-export function MealGroupCard({ mealName, items, onEdit, onDelete }) {
+export function MealGroupCard({ mealName, items, onEdit, onDelete, isSaved, onToggleSaved }) {
   const subtotal = items.reduce((s, e) => s + e.kcal, 0);
 
   return (
@@ -28,6 +28,18 @@ export function MealGroupCard({ mealName, items, onEdit, onDelete }) {
             <div className="font-bold text-sm whitespace-nowrap">
               {fmtNum(item.kcal)} kcal
             </div>
+            <button
+              type="button"
+              onClick={e => {
+                e.stopPropagation();
+                onToggleSaved(item);
+              }}
+              aria-label={isSaved(item) ? `Rimuovi ${item.name} dagli alimenti frequenti` : `Salva ${item.name} tra gli alimenti frequenti`}
+              title={isSaved(item) ? 'Rimuovi dai frequenti' : 'Salva tra i frequenti'}
+              className={`px-1.5 py-1 text-base transition ${isSaved(item) ? 'text-wa' : 'text-mt hover:text-ac'}`}
+            >
+              {isSaved(item) ? '★' : '☆'}
+            </button>
             <button
               type="button"
               onClick={e => {

@@ -374,23 +374,31 @@ struct ContentView: View {
                 .foregroundStyle(AppTheme.mt)
 
             HStack(spacing: 8) {
-                macroBox(label: "Proteine", value: totalP)
-                macroBox(label: "Carboidrati", value: totalC)
-                macroBox(label: "Grassi", value: totalF)
+                macroBox(label: "Proteine", value: totalP, target: cfg.macroTargets.p)
+                macroBox(label: "Carboidrati", value: totalC, target: cfg.macroTargets.c)
+                macroBox(label: "Grassi", value: totalF, target: cfg.macroTargets.f)
             }
         }
         .padding(16)
         .liquidGlass(cornerRadius: 24)
     }
 
-    private func macroBox(label: String, value: Double) -> some View {
+    private func macroBox(label: String, value: Double, target: Double) -> some View {
         VStack(spacing: 2) {
-            Text("\(formatInt(value)) g")
+            Text("\(formatInt(value)) / \(formatInt(target)) g")
                 .font(.subheadline.bold())
                 .foregroundStyle(AppTheme.tx)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(AppTheme.mt)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(AppTheme.ln)
+                    Capsule().fill(value > target ? AppTheme.wa : AppTheme.ac)
+                        .frame(width: geometry.size.width * (target > 0 ? min(value / target, 1) : 0))
+                }
+            }
+            .frame(height: 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
@@ -408,10 +416,10 @@ struct ContentView: View {
         let nonZero = days.map(\.1).filter { $0 > 0 }
         let avgKcal = nonZero.isEmpty ? 0.0 : nonZero.reduce(0, +) / Double(nonZero.count)
 
-        let weightPoints = (0..<chartRange).reversed().compactMap { offset -> (String, Double)? in
+        let weightPoints = (0..<chartRange).reversed().compactMap { offset -> (String, Double, Int)? in
             let dStr = DateHelper.shift(DateHelper.string(), days: -offset)
             guard let wVal = weights[dStr]?.value else { return nil }
-            return (dStr, wVal)
+            return (dStr, wVal, chartRange - 1 - offset)
         }
 
         return VStack(alignment: .leading, spacing: 12) {
@@ -477,9 +485,10 @@ struct ContentView: View {
 
             HStack {
                 if let lastW = weightPoints.last {
-                    Text("Ultimo peso: \(String(format: "%.1f", lastW.1)) kg")
+                    let delta = weightPoints.count > 1 ? lastW.1 - weightPoints[0].1 : nil
+                    Text("Ultimo: \(String(format: "%.1f", lastW.1)) kg\(delta.map { " · \($0 >= 0 ? "+" : "")\(String(format: "%.1f", $0)) kg" } ?? "")")
                         .font(.caption)
-                        .foregroundStyle(AppTheme.mt)
+                        .foregroundStyle((delta ?? 0) <= 0 ? AppTheme.ac : AppTheme.wa)
                 } else {
                     Text("Peso attuale: \(String(format: "%.1f", weights[currentDate]?.value ?? cfg.w)) kg")
                         .font(.caption)
@@ -496,6 +505,43 @@ struct ContentView: View {
                 .background(AppTheme.bg)
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(AppTheme.ln, lineWidth: 1))
+            }
+
+            if !weightPoints.isEmpty {
+                GeometryReader { geometry in
+                    let values = weightPoints.map(\.1)
+                    let minWeight = (values.min() ?? cfg.w) - 0.5
+                    let span = max((values.max() ?? cfg.w) + 0.5 - minWeight, 0.5)
+
+                    ZStack(alignment: .topLeading) {
+                        Path { path in
+                            for (index, point) in weightPoints.enumerated() {
+                                let x = CGFloat(point.2) / CGFloat(max(chartRange - 1, 1)) * geometry.size.width
+                                let y = geometry.size.height - 8 -
+                                    CGFloat((point.1 - minWeight) / span) * (geometry.size.height - 16)
+                                if index == 0 {
+                                    path.move(to: CGPoint(x: x, y: y))
+                                } else {
+                                    path.addLine(to: CGPoint(x: x, y: y))
+                                }
+                            }
+                        }
+                        .stroke(AppTheme.ac, style: StrokeStyle(lineWidth: 2.5, lineCap: .round, lineJoin: .round))
+
+                        ForEach(Array(weightPoints.enumerated()), id: \.offset) { item in
+                            let point = item.element
+                            let x = CGFloat(point.2) / CGFloat(max(chartRange - 1, 1)) * geometry.size.width
+                            let y = geometry.size.height - 8 -
+                                CGFloat((point.1 - minWeight) / span) * (geometry.size.height - 16)
+                            Circle()
+                                .fill(AppTheme.ac)
+                                .frame(width: 7, height: 7)
+                                .position(x: x, y: y)
+                        }
+                    }
+                }
+                .frame(height: 84)
+                .accessibilityLabel("Andamento del peso")
             }
         }
         .padding(16)
@@ -965,6 +1011,9 @@ struct SettingsSheet: View {
     @State private var w: String
     @State private var act: Double
     @State private var def: String
+    @State private var targetProtein: String
+    @State private var targetCarbs: String
+    @State private var targetFat: String
 
     init(cfg: Cfg, onSave: @escaping (Cfg) -> Void) {
         self.cfg = cfg
@@ -981,6 +1030,9 @@ struct SettingsSheet: View {
         _w = State(initialValue: String(format: "%.1f", cfg.w))
         _act = State(initialValue: cfg.act)
         _def = State(initialValue: "\(cfg.def)")
+        _targetProtein = State(initialValue: "\(Int(cfg.macroTargets.p))")
+        _targetCarbs = State(initialValue: "\(Int(cfg.macroTargets.c))")
+        _targetFat = State(initialValue: "\(Int(cfg.macroTargets.f))")
     }
 
     var body: some View {
@@ -1011,6 +1063,11 @@ struct SettingsSheet: View {
                     }
                     TextField("Deficit giornaliero (kcal)", text: $def).keyboardType(.numberPad)
                 }
+                Section("Obiettivi macronutrienti (g)") {
+                    TextField("Proteine", text: $targetProtein).keyboardType(.numberPad)
+                    TextField("Carboidrati", text: $targetCarbs).keyboardType(.numberPad)
+                    TextField("Grassi", text: $targetFat).keyboardType(.numberPad)
+                }
             }
             .navigationTitle("Impostazioni CalorAI")
             .navigationBarTitleDisplayMode(.inline)
@@ -1020,6 +1077,12 @@ struct SettingsSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Salva") {
+                        let updatedTargets = MacroTargets(
+                            p: Double(min(2000, max(0, Int(targetProtein) ?? Int(cfg.macroTargets.p)))),
+                            c: Double(min(2000, max(0, Int(targetCarbs) ?? Int(cfg.macroTargets.c)))),
+                            f: Double(min(2000, max(0, Int(targetFat) ?? Int(cfg.macroTargets.f))))
+                        )
+                        let macroTargetsChanged = updatedTargets != cfg.macroTargets
                         onSave(
                             Cfg(
                                 key: key.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -1034,7 +1097,11 @@ struct SettingsSheet: View {
                                 def: min(2500, max(0, Int(def) ?? cfg.def)),
                                 ghToken: ghToken.trimmingCharacters(in: .whitespacesAndNewlines),
                                 gistId: gistId.trimmingCharacters(in: .whitespacesAndNewlines),
-                                profileUpdatedAt: cfg.profileUpdatedAt
+                                profileUpdatedAt: cfg.profileUpdatedAt,
+                                macroTargets: updatedTargets,
+                                macroTargetsUpdatedAt: macroTargetsChanged
+                                    ? Int64(Date().timeIntervalSince1970 * 1000.0)
+                                    : cfg.macroTargetsUpdatedAt
                             )
                         )
                     }

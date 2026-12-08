@@ -18,6 +18,8 @@ export const DEFAULT_CFG = {
   w: 70.0,
   act: 1.375,
   def: 500,
+  macroTargets: { p: 120, c: 250, f: 70 },
+  macroTargetsUpdatedAt: 0,
   ghToken: '',
   gistId: '',
   profileUpdatedAt: 0

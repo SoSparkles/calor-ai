@@ -107,7 +107,11 @@ data class Cfg(
     val def: Int = 500,
     val ghToken: String = "",
     val gistId: String = "",
-    val profileUpdatedAt: Long = 0L
+    val profileUpdatedAt: Long = 0L,
+    val macroProteinTarget: Double = 120.0,
+    val macroCarbsTarget: Double = 250.0,
+    val macroFatTarget: Double = 70.0,
+    val macroTargetsUpdatedAt: Long = 0L
 )
 
 data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo", val updatedAt: Long = System.currentTimeMillis())
@@ -284,7 +288,11 @@ fun loadCfg(context: Context, sp: SharedPreferences): Cfg {
         def = sp.getInt("def", d.def),
         ghToken = githubPat,
         gistId = sp.getString("gistId", d.gistId) ?: d.gistId,
-        profileUpdatedAt = sp.getLong("profileUpdatedAt", d.profileUpdatedAt)
+        profileUpdatedAt = sp.getLong("profileUpdatedAt", d.profileUpdatedAt),
+        macroProteinTarget = sp.getFloat("macroProteinTarget", d.macroProteinTarget.toFloat()).toDouble(),
+        macroCarbsTarget = sp.getFloat("macroCarbsTarget", d.macroCarbsTarget.toFloat()).toDouble(),
+        macroFatTarget = sp.getFloat("macroFatTarget", d.macroFatTarget.toFloat()).toDouble(),
+        macroTargetsUpdatedAt = sp.getLong("macroTargetsUpdatedAt", d.macroTargetsUpdatedAt)
     )
 }
 
@@ -304,6 +312,10 @@ fun saveCfg(context: Context, sp: SharedPreferences, c: Cfg) {
         .remove("ghToken")
         .putString("gistId", c.gistId)
         .putLong("profileUpdatedAt", c.profileUpdatedAt)
+        .putFloat("macroProteinTarget", c.macroProteinTarget.toFloat())
+        .putFloat("macroCarbsTarget", c.macroCarbsTarget.toFloat())
+        .putFloat("macroFatTarget", c.macroFatTarget.toFloat())
+        .putLong("macroTargetsUpdatedAt", c.macroTargetsUpdatedAt)
         .apply()
 }
 
@@ -414,6 +426,14 @@ private fun buildSyncPayload(cfg: Cfg, log: Map<String, List<Entry>>, weights: M
                 .put("act", cfg.act)
                 .put("def", cfg.def)
         )
+        .put("macroTargetsUpdatedAt", cfg.macroTargetsUpdatedAt)
+        .put(
+            "macroTargets",
+            JSONObject()
+                .put("p", cfg.macroProteinTarget)
+                .put("c", cfg.macroCarbsTarget)
+                .put("f", cfg.macroFatTarget)
+        )
     val logObj = JSONObject()
     log.forEach { (k, list) ->
         if (list.isNotEmpty()) {
@@ -501,7 +521,7 @@ suspend fun syncWithGist(
         } catch (e: org.json.JSONException) {
             error("Il JSON remoto del Gist non è valido: sync interrotto per evitare la perdita dello storico.")
         }
-        if (!rJson.has("version") && !rJson.has("profile") && !rJson.has("log") && !rJson.has("weights") && !rJson.has("deletedIds")) {
+        if (!rJson.has("version") && !rJson.has("profile") && !rJson.has("macroTargets") && !rJson.has("log") && !rJson.has("weights") && !rJson.has("deletedIds")) {
             error("Formato Gist non riconosciuto; sync interrotto per proteggere lo storico.")
         }
 
@@ -521,6 +541,30 @@ suspend fun syncWithGist(
                 def = rProf.optInt("def", mergedCfg.def),
                 profileUpdatedAt = rProfTs
             )
+        }
+        val rMacroTargets = rJson.optJSONObject("macroTargets")
+        if (rMacroTargets != null) {
+            val timestamp = (rJson.opt("macroTargetsUpdatedAt") as? Number)?.toDouble()
+                ?: if (rJson.has("macroTargetsUpdatedAt")) {
+                    error("Timestamp obiettivi macro remoto non valido; sync interrotto per proteggere i dati.")
+                } else 0.0
+            val protein = (rMacroTargets.opt("p") as? Number)?.toDouble()
+            val carbs = (rMacroTargets.opt("c") as? Number)?.toDouble()
+            val fat = (rMacroTargets.opt("f") as? Number)?.toDouble()
+            if (!timestamp.isFinite() || timestamp % 1.0 != 0.0 || timestamp < 0 ||
+                timestamp >= Long.MAX_VALUE.toDouble() ||
+                protein == null || carbs == null || fat == null ||
+                listOf(protein, carbs, fat).any { !it.isFinite() || it !in 0.0..2000.0 }) {
+                error("Obiettivi macro remoti non validi; sync interrotto per proteggere i dati.")
+            }
+            if (timestamp.toLong() > mergedCfg.macroTargetsUpdatedAt) {
+                mergedCfg = mergedCfg.copy(
+                    macroProteinTarget = protein,
+                    macroCarbsTarget = carbs,
+                    macroFatTarget = fat,
+                    macroTargetsUpdatedAt = timestamp.toLong()
+                )
+            }
         }
 
         val mergedWeights = mutableMapOf<String, WeightRecord>()
@@ -1179,7 +1223,11 @@ fun App(sp: SharedPreferences) {
         )
 
         Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("Proteine" to list.sumOf { it.p }, "Carboidrati" to list.sumOf { it.c }, "Grassi" to list.sumOf { it.f }).forEach { (l, v) ->
+            listOf(
+                Triple("Proteine", list.sumOf { it.p }, cfg.macroProteinTarget),
+                Triple("Carboidrati", list.sumOf { it.c }, cfg.macroCarbsTarget),
+                Triple("Grassi", list.sumOf { it.f }, cfg.macroFatTarget)
+            ).forEach { (label, value, target) ->
                 Surface(
                     Modifier.weight(1f),
                     color = MaterialTheme.colorScheme.surface,
@@ -1187,8 +1235,19 @@ fun App(sp: SharedPreferences) {
                     tonalElevation = 2.dp
                 ) {
                     Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${n(v)} g", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                        Text(l, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("${n(value)} / ${n(target)} g", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
+                        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Box(
+                            Modifier.fillMaxWidth().height(4.dp)
+                                .background(Ln, RoundedCornerShape(4.dp))
+                        ) {
+                            Box(
+                                Modifier.fillMaxWidth(
+                                    if (target > 0) (value / target).toFloat().coerceIn(0f, 1f) else 0f
+                                ).height(4.dp)
+                                    .background(if (value > target) Wa else Ac, RoundedCornerShape(4.dp))
+                            )
+                        }
                     }
                 }
             }
@@ -1370,7 +1429,14 @@ fun App(sp: SharedPreferences) {
                     newCfg.w != cfg.w ||
                     newCfg.act != cfg.act ||
                     newCfg.def != cfg.def
-                val withTs = newCfg.copy(profileUpdatedAt = if (profileChanged) System.currentTimeMillis() else cfg.profileUpdatedAt)
+                val macroTargetsChanged = newCfg.macroProteinTarget != cfg.macroProteinTarget ||
+                    newCfg.macroCarbsTarget != cfg.macroCarbsTarget ||
+                    newCfg.macroFatTarget != cfg.macroFatTarget
+                val now = System.currentTimeMillis()
+                val withTs = newCfg.copy(
+                    profileUpdatedAt = if (profileChanged) now else cfg.profileUpdatedAt,
+                    macroTargetsUpdatedAt = if (macroTargetsChanged) now else cfg.macroTargetsUpdatedAt
+                )
                 try {
                     saveCfg(context, sp, withTs)
                     cfg = withTs
@@ -1515,6 +1581,9 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
     var w by remember { mutableStateOf(fmtEdit(c.w)) }
     var act by remember { mutableStateOf(c.act) }
     var def by remember { mutableStateOf(c.def.toString()) }
+    var macroProtein by remember { mutableStateOf(n(c.macroProteinTarget)) }
+    var macroCarbs by remember { mutableStateOf(n(c.macroCarbsTarget)) }
+    var macroFat by remember { mutableStateOf(n(c.macroFatTarget)) }
     var ghToken by remember { mutableStateOf(c.ghToken) }
     var showGh by remember { mutableStateOf(false) }
     var gistId by remember { mutableStateOf(c.gistId) }
@@ -1588,6 +1657,11 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                     }
                 }
                 Field("Deficit giornaliero (kcal)", def, { def = it }, num = true, ime = ImeAction.Done)
+                HorizontalDivider(color = Ln, modifier = Modifier.padding(vertical = 4.dp))
+                Text("Obiettivi macronutrienti (g)", color = Ac, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                Field("Proteine", macroProtein, { macroProtein = it }, num = true)
+                Field("Carboidrati", macroCarbs, { macroCarbs = it }, num = true)
+                Field("Grassi", macroFat, { macroFat = it }, num = true)
                 Text(
                     "Obiettivo minimo: 1.200 kcal (donna) o 1.500 kcal (uomo). Le stime IA sono approssimative.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -1611,7 +1685,11 @@ fun SettingsDialog(c: Cfg, onSave: (Cfg) -> Unit, onClose: () -> Unit) {
                         def = (def.toIntOrNull() ?: c.def).coerceIn(0, 2500),
                         ghToken = ghToken.trim(),
                         gistId = gistId.trim(),
-                        profileUpdatedAt = c.profileUpdatedAt
+                        profileUpdatedAt = c.profileUpdatedAt,
+                        macroProteinTarget = (macroProtein.replace(',', '.').toDoubleOrNull() ?: c.macroProteinTarget).coerceIn(0.0, 2000.0),
+                        macroCarbsTarget = (macroCarbs.replace(',', '.').toDoubleOrNull() ?: c.macroCarbsTarget).coerceIn(0.0, 2000.0),
+                        macroFatTarget = (macroFat.replace(',', '.').toDoubleOrNull() ?: c.macroFatTarget).coerceIn(0.0, 2000.0),
+                        macroTargetsUpdatedAt = c.macroTargetsUpdatedAt
                     )
                 )
             }) { Text("Salva") }

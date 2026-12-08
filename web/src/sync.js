@@ -5,9 +5,11 @@ export function loadLocalState() {
   let rawLog = {};
   let weights = {};
   let deletedIds = new Set();
+  let savedFoods = {};
 
   try {
     cfg = { ...DEFAULT_CFG, ...JSON.parse(localStorage.getItem('calorai_cfg') || '{}') };
+    cfg.macroTargets = normalizeMacroTargets(cfg.macroTargets);
   } catch {
     cfg = { ...DEFAULT_CFG };
   }
@@ -49,16 +51,23 @@ export function loadLocalState() {
     deletedIds = new Set();
   }
 
-  return { cfg, log, weights, deletedIds };
+  try {
+    savedFoods = normalizeSavedFoods(JSON.parse(localStorage.getItem('calorai_saved_foods') || '{}') || {});
+  } catch {
+    savedFoods = {};
+  }
+
+  return { cfg, log, weights, deletedIds, savedFoods };
 }
 
-export function saveLocalState({ cfg, log, weights, deletedIds }) {
+export function saveLocalState({ cfg, log, weights, deletedIds, savedFoods = {} }) {
   const storedCfg = { ...cfg, key: '', ghToken: '' };
   try {
     localStorage.setItem('calorai_cfg', JSON.stringify(storedCfg));
     localStorage.setItem('calorai_log', JSON.stringify(log));
     localStorage.setItem('calorai_weights', JSON.stringify(weights));
     localStorage.setItem('calorai_del', JSON.stringify([...deletedIds].slice(-500)));
+    localStorage.setItem('calorai_saved_foods', JSON.stringify(savedFoods || {}));
   } catch (error) {
     if (error?.name === 'QuotaExceededError' || error?.code === 22 || error?.code === 1014) {
       throw new Error('Spazio locale esaurito: esporta o elimina parte dello storico prima di continuare.');
@@ -67,7 +76,7 @@ export function saveLocalState({ cfg, log, weights, deletedIds }) {
   }
 }
 
-function buildSyncPayload({ cfg, log, weights, deletedIds }) {
+function buildSyncPayload({ cfg, log, weights, deletedIds, savedFoods }) {
   const cleanLog = {};
   Object.entries(log || {}).forEach(([k, v]) => {
     if (Array.isArray(v) && v.length > 0) cleanLog[k] = v;
@@ -77,6 +86,9 @@ function buildSyncPayload({ cfg, log, weights, deletedIds }) {
       version: 2,
       updatedAt: Date.now(),
       profileUpdatedAt: cfg.profileUpdatedAt || 0,
+      macroTargetsUpdatedAt: cfg.macroTargetsUpdatedAt || 0,
+      macroTargets: normalizeMacroTargets(cfg.macroTargets),
+      savedFoods: normalizeSavedFoods(savedFoods || {}),
       profile: {
         male: cfg.male,
         age: cfg.age,
@@ -223,7 +235,9 @@ function parseRemoteContent(content) {
   }
   if (!remote || typeof remote !== 'object' || Array.isArray(remote) ||
       (remote.log !== undefined && (!remote.log || typeof remote.log !== 'object' || Array.isArray(remote.log))) ||
-      (remote.weights !== undefined && (!remote.weights || typeof remote.weights !== 'object' || Array.isArray(remote.weights)))) {
+      (remote.weights !== undefined && (!remote.weights || typeof remote.weights !== 'object' || Array.isArray(remote.weights))) ||
+      (remote.savedFoods !== undefined && (!remote.savedFoods || typeof remote.savedFoods !== 'object' || Array.isArray(remote.savedFoods))) ||
+      (remote.macroTargets !== undefined && (!remote.macroTargets || typeof remote.macroTargets !== 'object' || Array.isArray(remote.macroTargets)))) {
     throw new Error('Formato del Gist non riconosciuto: sync interrotto per proteggere lo storico.');
   }
   return remote;
@@ -231,7 +245,20 @@ function parseRemoteContent(content) {
 
 function mergeSyncState(currentState, gistId, remote) {
   let cfg = { ...currentState.cfg, gistId };
+  if (remote.macroTargets !== undefined) {
+    const macroTargets = validateMacroTargets(remote.macroTargets);
+    const updatedAt = remote.macroTargetsUpdatedAt;
+    if (!Number.isFinite(updatedAt) || updatedAt < 0) {
+      throw new Error('Timestamp degli obiettivi macro remoto non valido; sync interrotto per proteggere i dati.');
+    }
+    if (updatedAt > (cfg.macroTargetsUpdatedAt || 0)) {
+      cfg = { ...cfg, macroTargets, macroTargetsUpdatedAt: updatedAt };
+    }
+  }
   const deletedIds = new Set(currentState.deletedIds);
+  if (remote.deletedIds !== undefined && (!Array.isArray(remote.deletedIds) || remote.deletedIds.length > 500)) {
+    throw new Error('Elenco eliminazioni remoto non valido; sync interrotto per proteggere i dati.');
+  }
   (remote.deletedIds || []).forEach(id => deletedIds.add(id));
   if (remote.profile) {
     const profile = validateProfile(remote.profile);
@@ -274,7 +301,69 @@ function mergeSyncState(currentState, gistId, remote) {
     if (!existing || local.updatedAt >= existing.updatedAt) weights[day] = local;
   }
 
-  return { cfg, log, weights, deletedIds: new Set([...deletedIds].slice(-500)) };
+  const savedFoods = mergeSavedFoods(currentState.savedFoods || {}, remote.savedFoods || {});
+  return { cfg, log, weights, deletedIds: new Set([...deletedIds].slice(-500)), savedFoods };
+}
+
+function normalizeMacroTargets(value) {
+  const targets = value && typeof value === 'object' && !Array.isArray(value) ? value : DEFAULT_CFG.macroTargets;
+  const normalized = {};
+  for (const key of ['p', 'c', 'f']) {
+    const number = Number(targets[key]);
+    normalized[key] = Number.isFinite(number) && number >= 0 && number <= 2000
+      ? number
+      : DEFAULT_CFG.macroTargets[key];
+  }
+  return normalized;
+}
+
+function normalizeSavedFoods(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) || Object.keys(value).length > 500) {
+    throw new Error('Elenco alimenti salvati non valido; sync interrotto per proteggere i dati.');
+  }
+  const foods = {};
+  for (const [key, food] of Object.entries(value)) {
+    if (!food || typeof food !== 'object' || Array.isArray(food) ||
+        typeof food.name !== 'string' || !food.name.trim() || food.name.length > 80 ||
+        !['kcal', 'p', 'c', 'f', 'updatedAt'].every(field => Number.isFinite(food[field])) ||
+        food.kcal < 0 || food.kcal > 20000 ||
+        ['p', 'c', 'f'].some(field => food[field] < 0 || food[field] > 2000) ||
+        food.updatedAt < 0 || typeof food.deleted !== 'boolean' || key !== savedFoodKey(food)) {
+      throw new Error('Un alimento salvato remoto non è valido; sync interrotto per proteggere i dati.');
+    }
+    foods[key] = { ...food };
+  }
+  if (Object.values(foods).filter(food => !food.deleted).length > 200) {
+    throw new Error('Troppi alimenti salvati; sync interrotto per proteggere i dati.');
+  }
+  return foods;
+}
+
+function mergeSavedFoods(local, remote) {
+  const result = normalizeSavedFoods(remote);
+  for (const [key, food] of Object.entries(normalizeSavedFoods(local))) {
+    if (!result[key] || food.updatedAt >= result[key].updatedAt) result[key] = food;
+  }
+  if (Object.keys(result).length > 500) {
+    return Object.fromEntries(Object.entries(result)
+      .sort((a, b) => Number(a[1].deleted) - Number(b[1].deleted) || b[1].updatedAt - a[1].updatedAt)
+      .slice(0, 500));
+  }
+  return result;
+}
+
+function validateMacroTargets(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      !['p', 'c', 'f'].every(key => Number.isFinite(value[key]) && value[key] >= 0 && value[key] <= 2000)) {
+    throw new Error('Obiettivi macro remoti non validi; sync interrotto per proteggere i dati.');
+  }
+  return { p: value.p, c: value.c, f: value.f };
+}
+
+function savedFoodKey(food) {
+  return [food.name, food.kcal, food.p, food.c, food.f]
+    .map(value => String(value).trim().toLowerCase())
+    .join('|');
 }
 
 function normalizeWeight(value) {

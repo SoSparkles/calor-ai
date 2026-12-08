@@ -12,7 +12,28 @@ import { loadLocalState, saveLocalState, syncWithGitHub } from './sync.js';
 import { CalorieRing, HistoryCharts } from './components/SummaryCharts.jsx';
 import { MealGroupCard } from './components/MealGroupCard.jsx';
 import { SettingsModal, EntryModal, WeightModal } from './components/Modals.jsx';
+import { BarcodeLookupModal } from './components/BarcodeLookupModal.jsx';
 import { loadSecrets, saveSecrets } from './secret-store.js';
+import {
+  createBackup,
+  createCsvRows,
+  createFoodEntry,
+  foodKey,
+  lookupFoodByBarcode,
+  parseBackup
+} from './data-tools.js';
+
+function activeSavedFoodCount(savedFoods = {}) {
+  return Object.values(savedFoods).filter(food => !food.deleted).length;
+}
+
+function boundSavedFoodHistory(savedFoods) {
+  const entries = Object.entries(savedFoods);
+  if (entries.length <= 500) return savedFoods;
+  return Object.fromEntries(entries
+    .sort((a, b) => Number(a[1].deleted) - Number(b[1].deleted) || b[1].updatedAt - a[1].updatedAt)
+    .slice(0, 500));
+}
 
 export default function App() {
   const [store, setStore] = useState(() => loadLocalState());
@@ -41,6 +62,9 @@ export default function App() {
   const [entryModalOpen, setEntryModalOpen] = useState(false);
   const [editingEntry, setEditingEntry] = useState(null);
   const [weightModalOpen, setWeightModalOpen] = useState(false);
+  const [barcodeModalOpen, setBarcodeModalOpen] = useState(false);
+  const [barcodeBusy, setBarcodeBusy] = useState(false);
+  const restoreInputRef = useRef(null);
   const photoInputRef = useRef(null);
 
   const setMsg = useCallback((text, isInfo = false) => {
@@ -259,15 +283,30 @@ export default function App() {
     setEntryModalOpen(true);
   }
 
-  function handleSaveEntry(entry) {
+  function handleSaveEntry(entry, saveAsFavorite = false) {
     const day = currentDate;
     const list = storeRef.current.log[day] || [];
-    const updatedDayList = editingEntry
+    const isExisting = list.some(item => item.id === entry.id);
+    const updatedDayList = isExisting
       ? list.map(i => (i.id === entry.id ? entry : i))
       : [...list, entry];
 
+    let savedFoods = storeRef.current.savedFoods || {};
+    const key = foodKey(entry);
+    const favorite = savedFoods[key];
+    if (Boolean(saveAsFavorite) !== Boolean(favorite && !favorite.deleted)) {
+      if (saveAsFavorite && (!favorite || favorite.deleted) && activeSavedFoodCount(savedFoods) >= 200) {
+        setMsg('Puoi salvare al massimo 200 alimenti frequenti.');
+      } else {
+        savedFoods = boundSavedFoodHistory({
+          ...savedFoods,
+          [key]: { name: entry.name, kcal: entry.kcal, p: entry.p, c: entry.c, f: entry.f, updatedAt: Date.now(), deleted: !saveAsFavorite }
+        });
+      }
+    }
     const nextStore = {
       ...storeRef.current,
+      savedFoods,
       log: {
         ...storeRef.current.log,
         [day]: updatedDayList
@@ -300,6 +339,131 @@ export default function App() {
     if (!persistLocalState(nextStore)) return;
     setStore(nextStore);
     triggerSync(false, nextStore);
+  }
+
+  function isSavedFood(food) {
+    return Boolean(storeRef.current.savedFoods?.[foodKey(food)] && !storeRef.current.savedFoods[foodKey(food)].deleted);
+  }
+
+  function handleToggleSavedFood(food) {
+    const key = foodKey(food);
+    const existing = storeRef.current.savedFoods?.[key];
+    if ((!existing || existing.deleted) && activeSavedFoodCount(storeRef.current.savedFoods) >= 200) {
+      setMsg('Puoi salvare al massimo 200 alimenti frequenti.');
+      return;
+    }
+    const savedFoods = boundSavedFoodHistory({
+      ...(storeRef.current.savedFoods || {}),
+      [key]: {
+        name: food.name,
+        kcal: food.kcal,
+        p: food.p,
+        c: food.c,
+        f: food.f,
+        updatedAt: Date.now(),
+        deleted: Boolean(existing && !existing.deleted)
+      }
+    });
+    const nextStore = { ...storeRef.current, savedFoods };
+    if (!persistLocalState(nextStore)) return;
+    setStore(nextStore);
+    triggerSync(false, nextStore);
+  }
+
+  function handleQuickAdd(food) {
+    const entry = createFoodEntry(food, selectedMeal);
+    const day = currentDate;
+    const nextStore = {
+      ...storeRef.current,
+      log: {
+        ...storeRef.current.log,
+        [day]: [...(storeRef.current.log[day] || []), entry]
+      }
+    };
+    if (!persistLocalState(nextStore)) return;
+    setStore(nextStore);
+    triggerSync(false, nextStore);
+  }
+
+  async function handleBarcodeLookup(code, grams) {
+    setBarcodeBusy(true);
+    setMsg('Ricerca Open Food Facts…', true);
+    try {
+      const product = await lookupFoodByBarcode(code, grams);
+      setBarcodeModalOpen(false);
+      setEditingEntry({
+        id: null,
+        meal: selectedMeal,
+        name: `${product.name} (${product.grams} g)`,
+        kcal: product.kcal,
+        p: product.p,
+        c: product.c,
+        f: product.f
+      });
+      setEntryModalOpen(true);
+      setMsg('Prodotto trovato: verifica i valori e salva.', true);
+    } catch (error) {
+      setMsg(error.message || 'Ricerca del prodotto non riuscita.');
+      throw error;
+    } finally {
+      setBarcodeBusy(false);
+    }
+  }
+
+  function downloadFile(filename, content, type) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function handleExportBackup() {
+    downloadFile(
+      `calorai-backup-${localDateStr(new Date())}.json`,
+      JSON.stringify(createBackup(storeRef.current), null, 2),
+      'application/json;charset=utf-8'
+    );
+  }
+
+  function handleExportCsv(type) {
+    const suffix = type === 'entries' ? 'alimenti' : 'pesi';
+    downloadFile(`calorai-${suffix}-${localDateStr(new Date())}.csv`, `\uFEFF${createCsvRows(storeRef.current, type)}`, 'text/csv;charset=utf-8');
+  }
+
+  async function handleRestoreBackup(event) {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (file.size > 20 * 1024 * 1024) {
+      setMsg('Il file di backup supera il limite di 20 MB.');
+      return;
+    }
+    try {
+      if (!window.confirm('Il ripristino sostituirà storico, pesate e alimenti salvati sul dispositivo. Continuare?')) return;
+      const restored = parseBackup(await file.text());
+      const current = storeRef.current;
+      const nextStore = {
+        ...current,
+        ...restored,
+        cfg: {
+          ...current.cfg,
+          ...restored.cfg,
+          key: current.cfg.key || '',
+          ghToken: current.cfg.ghToken || '',
+          gistId: current.cfg.gistId || '',
+          profileUpdatedAt: restored.cfg.profileUpdatedAt !== undefined ? Date.now() : current.cfg.profileUpdatedAt,
+          macroTargetsUpdatedAt: restored.cfg.macroTargets !== undefined ? Date.now() : current.cfg.macroTargetsUpdatedAt
+        }
+      };
+      if (!persistLocalState(nextStore)) return;
+      setStore(nextStore);
+      setMsg('Backup ripristinato localmente. Usa Sync per aggiornare il Gist.', true);
+    } catch (error) {
+      setMsg(error.message || 'Backup non valido: nessun dato è stato modificato.');
+    }
   }
 
   async function handleSaveSettings(newCfg) {
@@ -452,6 +616,7 @@ export default function App() {
               p={dayTotals.p}
               c={dayTotals.c}
               f={dayTotals.f}
+              macroTargets={store.cfg.macroTargets}
             />
           </div>
 
@@ -466,6 +631,25 @@ export default function App() {
             onSelectDate={selectDate}
             onOpenWeight={() => setWeightModalOpen(true)}
           />
+          <section className="bg-sf border border-ln rounded-2xl p-4">
+            <h2 className="text-sm font-semibold mb-3">Backup ed esportazione</h2>
+            <div className="grid grid-cols-2 gap-2">
+              <button type="button" onClick={handleExportBackup} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
+                Scarica backup JSON
+              </button>
+              <button type="button" onClick={() => handleExportCsv('entries')} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
+                Esporta alimenti CSV
+              </button>
+              <button type="button" onClick={() => handleExportCsv('weights')} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
+                Esporta pesi CSV
+              </button>
+              <button type="button" onClick={() => restoreInputRef.current?.click()} className="bg-bg border border-ln hover:border-ac rounded-xl px-2 py-2 text-xs">
+                Ripristina backup
+              </button>
+              <input ref={restoreInputRef} type="file" accept="application/json,.json" onChange={handleRestoreBackup} className="hidden" />
+            </div>
+            <p className="text-[11px] text-mt mt-2">Il backup non include token API o GitHub; il ripristino li conserva sul dispositivo.</p>
+          </section>
         </div>
 
         <div className="bg-sf border border-ln rounded-2xl p-5">
@@ -504,6 +688,15 @@ export default function App() {
             />
             <button
               type="button"
+              onClick={() => setBarcodeModalOpen(true)}
+              disabled={busy}
+              title="Cerca un prodotto con codice a barre"
+              className="bg-bg text-tx border border-ln hover:border-ac disabled:opacity-50 rounded-xl px-3 py-2 text-base transition"
+            >
+              ▦
+            </button>
+            <button
+              type="button"
               onClick={openPhotoPicker}
               disabled={busy}
               title="Analizza foto piatto o etichetta"
@@ -528,6 +721,28 @@ export default function App() {
               +
             </button>
           </form>
+
+          {Object.entries(store.savedFoods || {}).some(([, food]) => !food.deleted) && (
+            <div className="mb-3 rounded-xl bg-bg border border-ln p-3">
+              <div className="text-[11px] text-mt mb-2">Alimenti frequenti · aggiungi a {selectedMeal}</div>
+              <div className="flex flex-wrap gap-1.5">
+                {Object.entries(store.savedFoods)
+                  .filter(([, food]) => !food.deleted)
+                  .sort(([, a], [, b]) => a.name.localeCompare(b.name, 'it'))
+                  .map(([key, food]) => (
+                    <button
+                      key={key}
+                      type="button"
+                      onClick={() => handleQuickAdd(food)}
+                      title={`${food.name}: ${food.kcal} kcal`}
+                      className="bg-sf border border-ln hover:border-ac rounded-lg px-2.5 py-1.5 text-xs"
+                    >
+                      + {food.name}
+                    </button>
+                  ))}
+              </div>
+            </div>
+          )}
 
           <div
             className={`text-xs min-h-[20px] mb-2 ${
@@ -554,6 +769,8 @@ export default function App() {
                   items={group.items}
                   onEdit={openEntryModal}
                   onDelete={handleDeleteEntry}
+                  isSaved={isSavedFood}
+                  onToggleSaved={handleToggleSavedFood}
                 />
               ))}
             </div>
@@ -595,6 +812,7 @@ export default function App() {
         open={entryModalOpen}
         entry={editingEntry}
         defaultMeal={selectedMeal}
+        isSaved={editingEntry ? isSavedFood(editingEntry) : false}
         onClose={() => setEntryModalOpen(false)}
         onSave={handleSaveEntry}
       />
@@ -605,6 +823,13 @@ export default function App() {
         initialWeight={store.weights[currentDate]?.value ?? store.weights[currentDate] ?? store.cfg.w}
         onClose={() => setWeightModalOpen(false)}
         onSave={handleSaveWeight}
+      />
+
+      <BarcodeLookupModal
+        open={barcodeModalOpen}
+        busy={barcodeBusy}
+        onClose={() => setBarcodeModalOpen(false)}
+        onLookup={handleBarcodeLookup}
       />
     </div>
   );

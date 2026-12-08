@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
 import { fmtNum, shiftDate, parseLocalDate, localDateStr } from '../api.js';
 
-export function CalorieRing({ kcal, target, p, c, f }) {
+export function CalorieRing({ kcal, target, p, c, f, macroTargets = { p: 0, c: 0, f: 0 } }) {
   const circumference = 2 * Math.PI * 92;
   const rem = target.t - Math.round(kcal);
   const over = rem < 0;
@@ -41,19 +41,38 @@ export function CalorieRing({ kcal, target, p, c, f }) {
         {target.clamped ? ' · min' : ''}
       </div>
 
-      <div className="grid grid-cols-3 gap-2">
-        <div className="bg-bg border border-ln rounded-xl py-2.5 px-2 text-center">
-          <div className="font-bold text-sm">{fmtNum(p)} g</div>
-          <div className="text-mt text-[11px]">Proteine</div>
-        </div>
-        <div className="bg-bg border border-ln rounded-xl py-2.5 px-2 text-center">
-          <div className="font-bold text-sm">{fmtNum(c)} g</div>
-          <div className="text-mt text-[11px]">Carboidrati</div>
-        </div>
-        <div className="bg-bg border border-ln rounded-xl py-2.5 px-2 text-center">
-          <div className="font-bold text-sm">{fmtNum(f)} g</div>
-          <div className="text-mt text-[11px]">Grassi</div>
-        </div>
+      <div className="space-y-2">
+        {[
+          ['p', 'Proteine', p],
+          ['c', 'Carboidrati', c],
+          ['f', 'Grassi', f]
+        ].map(([key, label, amount]) => {
+          const goal = Number(macroTargets?.[key]) || 0;
+          const progress = goal > 0 ? Math.min((amount / goal) * 100, 100) : 0;
+          return (
+            <div key={key} className="bg-bg border border-ln rounded-xl px-3 py-2">
+              <div className="flex items-center justify-between text-xs gap-2">
+                <span className="text-mt">{label}</span>
+                <span className="font-semibold">{fmtNum(amount)} g <span className="text-mt font-normal">/ {goal ? `${fmtNum(goal)} g` : 'nessun obiettivo'}</span></span>
+              </div>
+              {goal > 0 && (
+                <div
+                  className="h-1.5 bg-sf2 rounded-full mt-1.5 overflow-hidden"
+                  role="progressbar"
+                  aria-label={`${label}: ${fmtNum(amount)} di ${fmtNum(goal)} grammi`}
+                  aria-valuemin="0"
+                  aria-valuemax={goal}
+                  aria-valuenow={Math.min(amount, goal)}
+                >
+                  <div
+                    className={`h-full rounded-full transition-all ${amount > goal ? 'bg-wa' : 'bg-ac'}`}
+                    style={{ width: `${progress}%` }}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })}
       </div>
     </div>
   );

@@ -49,6 +49,41 @@ struct Cfg: Codable, Equatable {
     var ghToken: String = ""
     var gistId: String = ""
     var profileUpdatedAt: Int64 = 0
+    var macroTargets: MacroTargets = MacroTargets()
+    var macroTargetsUpdatedAt: Int64 = 0
+
+    private enum CodingKeys: String, CodingKey {
+        case key, model, visionModel, url, male, age, h, w, act, def
+        case ghToken, gistId, profileUpdatedAt, macroTargets, macroTargetsUpdatedAt
+    }
+
+}
+
+struct MacroTargets: Codable, Equatable {
+    var p: Double = 120
+    var c: Double = 250
+    var f: Double = 70
+}
+
+extension Cfg {
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        key = try values.decodeIfPresent(String.self, forKey: .key) ?? ""
+        model = try values.decodeIfPresent(String.self, forKey: .model) ?? "llama-3.3-70b-versatile"
+        visionModel = try values.decodeIfPresent(String.self, forKey: .visionModel) ?? "meta-llama/llama-4-scout-17b-16e-instruct"
+        url = try values.decodeIfPresent(String.self, forKey: .url) ?? "https://api.groq.com/openai/v1/chat/completions"
+        male = try values.decodeIfPresent(Bool.self, forKey: .male) ?? false
+        age = try values.decodeIfPresent(Int.self, forKey: .age) ?? 30
+        h = try values.decodeIfPresent(Int.self, forKey: .h) ?? 170
+        w = try values.decodeIfPresent(Double.self, forKey: .w) ?? 70.0
+        act = try values.decodeIfPresent(Double.self, forKey: .act) ?? 1.375
+        def = try values.decodeIfPresent(Int.self, forKey: .def) ?? 500
+        ghToken = try values.decodeIfPresent(String.self, forKey: .ghToken) ?? ""
+        gistId = try values.decodeIfPresent(String.self, forKey: .gistId) ?? ""
+        profileUpdatedAt = try values.decodeIfPresent(Int64.self, forKey: .profileUpdatedAt) ?? 0
+        macroTargets = try values.decodeIfPresent(MacroTargets.self, forKey: .macroTargets) ?? MacroTargets()
+        macroTargetsUpdatedAt = try values.decodeIfPresent(Int64.self, forKey: .macroTargetsUpdatedAt) ?? 0
+    }
 }
 
 struct Entry: Identifiable, Codable, Equatable {
@@ -177,11 +212,19 @@ private struct SyncProfileDTO: Codable {
     var def: Int
 }
 
+private struct SyncMacroTargetsDTO: Codable {
+    var p: Double
+    var c: Double
+    var f: Double
+}
+
 private struct SyncPayloadDTO: Codable {
     var version: Int?
     var updatedAt: Int64?
     var profileUpdatedAt: Int64?
     var profile: SyncProfileDTO?
+    var macroTargetsUpdatedAt: Int64?
+    var macroTargets: SyncMacroTargetsDTO?
     var log: [String: [Entry]]?
     var weights: [String: WeightRecord]?
     var deletedIds: [Int64]?
@@ -507,6 +550,8 @@ enum GistSyncService {
             updatedAt: Int64(Date().timeIntervalSince1970 * 1000.0),
             profileUpdatedAt: cfg.profileUpdatedAt,
             profile: SyncProfileDTO(male: cfg.male, age: cfg.age, h: cfg.h, w: cfg.w, act: cfg.act, def: cfg.def),
+            macroTargetsUpdatedAt: cfg.macroTargetsUpdatedAt,
+            macroTargets: SyncMacroTargetsDTO(p: cfg.macroTargets.p, c: cfg.macroTargets.c, f: cfg.macroTargets.f),
             log: log.filter { !$0.value.isEmpty },
             weights: weights,
             deletedIds: Array(deleted).suffix(500).map { $0 }
