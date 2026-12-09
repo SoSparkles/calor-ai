@@ -1366,7 +1366,7 @@ fun App(sp: SharedPreferences) {
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(Modifier.weight(1f).padding(end = 8.dp)) {
-                        Text(e.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text(e.name, fontWeight = FontWeight.Medium)
                         Text("P ${n(e.p)} · C ${n(e.c)} · G ${n(e.f)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Text("${n(e.kcal)} kcal", fontWeight = FontWeight.SemiBold)
