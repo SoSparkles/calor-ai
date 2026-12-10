@@ -25,6 +25,7 @@ export function loadLocalState() {
     if (Array.isArray(items)) {
       log[day] = items.map(e => ({
         ...e,
+        fiber: Number.isFinite(e.fiber) ? e.fiber : 0,
         meal: MEALS.includes(e.meal) ? e.meal : 'Pranzo',
         updatedAt: Number(e.updatedAt) || 0
       }));
@@ -278,12 +279,22 @@ function mergeSyncState(currentState, gistId, remote) {
     const byId = new Map();
     (remoteLog[day] || []).forEach(entry => {
       if (!deletedIds.has(entry.id)) {
-        byId.set(entry.id, { ...entry, meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo', updatedAt: Number(entry.updatedAt) || 0 });
+        byId.set(entry.id, {
+          ...entry,
+          fiber: normalizeFiber(entry.fiber),
+          meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo',
+          updatedAt: Number(entry.updatedAt) || 0
+        });
       }
     });
     (currentState.log[day] || []).forEach(entry => {
       if (!deletedIds.has(entry.id)) {
-        const local = { ...entry, meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo', updatedAt: Number(entry.updatedAt) || 0 };
+        const local = {
+          ...entry,
+          fiber: normalizeFiber(entry.fiber),
+          meal: MEALS.includes(entry.meal) ? entry.meal : 'Pranzo',
+          updatedAt: Number(entry.updatedAt) || 0
+        };
         const existing = byId.get(entry.id);
         if (!existing || local.updatedAt >= existing.updatedAt) byId.set(entry.id, local);
       }
@@ -328,10 +339,11 @@ function normalizeSavedFoods(value) {
         !['kcal', 'p', 'c', 'f', 'updatedAt'].every(field => Number.isFinite(food[field])) ||
         food.kcal < 0 || food.kcal > 20000 ||
         ['p', 'c', 'f'].some(field => food[field] < 0 || food[field] > 2000) ||
+        (food.fiber !== undefined && (!Number.isFinite(food.fiber) || food.fiber < 0 || food.fiber > 2000)) ||
         food.updatedAt < 0 || typeof food.deleted !== 'boolean' || key !== savedFoodKey(food)) {
       throw new Error('Un alimento salvato remoto non è valido; sync interrotto per proteggere i dati.');
     }
-    foods[key] = { ...food };
+    foods[key] = { ...food, fiber: food.fiber ?? 0 };
   }
   if (Object.values(foods).filter(food => !food.deleted).length > 200) {
     throw new Error('Troppi alimenti salvati; sync interrotto per proteggere i dati.');
@@ -361,9 +373,19 @@ function validateMacroTargets(value) {
 }
 
 function savedFoodKey(food) {
-  return [food.name, food.kcal, food.p, food.c, food.f]
+  const values = [food.name, food.kcal, food.p, food.c, food.f];
+  if (Number(food.fiber) > 0) values.push(food.fiber);
+  return values
     .map(value => String(value).trim().toLowerCase())
     .join('|');
+}
+
+function normalizeFiber(value) {
+  if (value === undefined) return 0;
+  if (!Number.isFinite(value) || value < 0 || value > 2000) {
+    throw new Error('Valore delle fibre remoto non valido; sync interrotto per proteggere i dati.');
+  }
+  return value;
 }
 
 function normalizeWeight(value) {

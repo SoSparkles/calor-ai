@@ -143,6 +143,7 @@ struct ContentView: View {
     private var totalP: Double { dayEntries.reduce(0) { $0 + $1.p } }
     private var totalC: Double { dayEntries.reduce(0) { $0 + $1.c } }
     private var totalF: Double { dayEntries.reduce(0) { $0 + $1.f } }
+    private var totalFiber: Double { dayEntries.reduce(0) { $0 + $1.fiber } }
 
     private var groupedMeals: [(String, [Entry])] {
         MEALS.compactMap { meal in
@@ -373,32 +374,35 @@ struct ContentView: View {
                 .font(.caption)
                 .foregroundStyle(AppTheme.mt)
 
-            HStack(spacing: 8) {
+            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 8) {
                 macroBox(label: "Proteine", value: totalP, target: cfg.macroTargets.p)
                 macroBox(label: "Carboidrati", value: totalC, target: cfg.macroTargets.c)
                 macroBox(label: "Grassi", value: totalF, target: cfg.macroTargets.f)
+                macroBox(label: "Fibre", value: totalFiber, target: nil)
             }
         }
         .padding(16)
         .liquidGlass(cornerRadius: 24)
     }
 
-    private func macroBox(label: String, value: Double, target: Double) -> some View {
+    private func macroBox(label: String, value: Double, target: Double?) -> some View {
         VStack(spacing: 2) {
-            Text("\(formatInt(value)) / \(formatInt(target)) g")
+            Text(target.map { "\(formatInt(value)) / \(formatInt($0)) g" } ?? "\(formatFiber(value)) g")
                 .font(.subheadline.bold())
                 .foregroundStyle(AppTheme.tx)
             Text(label)
                 .font(.caption2)
                 .foregroundStyle(AppTheme.mt)
-            GeometryReader { geometry in
-                ZStack(alignment: .leading) {
-                    Capsule().fill(AppTheme.ln)
-                    Capsule().fill(value > target ? AppTheme.wa : AppTheme.ac)
-                        .frame(width: geometry.size.width * (target > 0 ? min(value / target, 1) : 0))
+            if let target {
+                GeometryReader { geometry in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(AppTheme.ln)
+                        Capsule().fill(value > target ? AppTheme.wa : AppTheme.ac)
+                            .frame(width: geometry.size.width * (target > 0 ? min(value / target, 1) : 0))
+                    }
                 }
+                .frame(height: 4)
             }
-            .frame(height: 4)
         }
         .frame(maxWidth: .infinity)
         .padding(.vertical, 10)
@@ -666,7 +670,7 @@ struct ContentView: View {
                                             .foregroundStyle(AppTheme.tx)
                                             .lineLimit(nil)
                                             .fixedSize(horizontal: false, vertical: true)
-                                        Text("P \(formatInt(item.p)) · C \(formatInt(item.c)) · G \(formatInt(item.f))")
+                                        Text("P \(formatInt(item.p)) · C \(formatInt(item.c)) · G \(formatInt(item.f)) · Fibre \(formatFiber(item.fiber)) g")
                                             .font(.caption)
                                             .foregroundStyle(AppTheme.mt)
                                     }
@@ -906,6 +910,7 @@ struct EntrySheet: View {
     @State private var p: String
     @State private var c: String
     @State private var f: String
+    @State private var fiber: String
 
     init(entry: Entry?, defaultMeal: String, onSave: @escaping (Entry) -> Void) {
         self.entry = entry
@@ -917,6 +922,7 @@ struct EntrySheet: View {
         _p = State(initialValue: entry != nil ? String(format: "%.0f", entry!.p) : "0")
         _c = State(initialValue: entry != nil ? String(format: "%.0f", entry!.c) : "0")
         _f = State(initialValue: entry != nil ? String(format: "%.0f", entry!.f) : "0")
+        _fiber = State(initialValue: entry != nil ? formatFiber(entry!.fiber) : "0")
     }
 
     var body: some View {
@@ -930,6 +936,7 @@ struct EntrySheet: View {
                 TextField("Proteine (g)", text: $p).keyboardType(.decimalPad)
                 TextField("Carboidrati (g)", text: $c).keyboardType(.decimalPad)
                 TextField("Grassi (g)", text: $f).keyboardType(.decimalPad)
+                TextField("Fibre (g)", text: $fiber).keyboardType(.decimalPad)
             }
             .navigationTitle(entry == nil ? "Aggiungi alimento" : "Modifica alimento")
             .navigationBarTitleDisplayMode(.inline)
@@ -948,7 +955,8 @@ struct EntrySheet: View {
                                 p: max(0, Double(p.replacingOccurrences(of: ",", with: ".")) ?? 0),
                                 c: max(0, Double(c.replacingOccurrences(of: ",", with: ".")) ?? 0),
                                 f: max(0, Double(f.replacingOccurrences(of: ",", with: ".")) ?? 0),
-                                meal: meal
+                                meal: meal,
+                                fiber: max(0, Double(fiber.replacingOccurrences(of: ",", with: ".")) ?? 0)
                             )
                         )
                     }

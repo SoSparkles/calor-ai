@@ -93,16 +93,18 @@ struct Entry: Identifiable, Codable, Equatable {
     var p: Double
     var c: Double
     var f: Double
+    var fiber: Double
     var meal: String
     var updatedAt: Int64
 
-    init(id: Int64, name: String, kcal: Double, p: Double, c: Double, f: Double, meal: String = "Pranzo", updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0)) {
+    init(id: Int64, name: String, kcal: Double, p: Double, c: Double, f: Double, meal: String = "Pranzo", updatedAt: Int64 = Int64(Date().timeIntervalSince1970 * 1000.0), fiber: Double = 0) {
         self.id = id
         self.name = name
         self.kcal = kcal
         self.p = p
         self.c = c
         self.f = f
+        self.fiber = fiber
         self.meal = MEALS.contains(meal) ? meal : "Pranzo"
         self.updatedAt = updatedAt
     }
@@ -115,6 +117,7 @@ struct Entry: Identifiable, Codable, Equatable {
         p = try container.decode(Double.self, forKey: .p)
         c = try container.decode(Double.self, forKey: .c)
         f = try container.decode(Double.self, forKey: .f)
+        fiber = try container.decodeIfPresent(Double.self, forKey: .fiber) ?? 0
         let rawMeal = try container.decodeIfPresent(String.self, forKey: .meal) ?? "Pranzo"
         meal = MEALS.contains(rawMeal) ? rawMeal : "Pranzo"
         updatedAt = try container.decodeIfPresent(Int64.self, forKey: .updatedAt) ?? 0
@@ -167,6 +170,14 @@ func formatInt(_ val: Double) -> String {
     fmt.numberStyle = .decimal
     fmt.maximumFractionDigits = 0
     return fmt.string(from: NSNumber(value: val.rounded())) ?? "\(Int(val.rounded()))"
+}
+
+func formatFiber(_ val: Double) -> String {
+    let fmt = NumberFormatter()
+    fmt.locale = Locale(identifier: "it_IT")
+    fmt.numberStyle = .decimal
+    fmt.maximumFractionDigits = 1
+    return fmt.string(from: NSNumber(value: val)) ?? "\(val)"
 }
 
 enum DateHelper {

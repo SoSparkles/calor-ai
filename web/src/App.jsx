@@ -185,7 +185,8 @@ export default function App() {
       kcal: dayEntries.reduce((s, e) => s + e.kcal, 0),
       p: dayEntries.reduce((s, e) => s + e.p, 0),
       c: dayEntries.reduce((s, e) => s + e.c, 0),
-      f: dayEntries.reduce((s, e) => s + e.f, 0)
+      f: dayEntries.reduce((s, e) => s + e.f, 0),
+      fiber: dayEntries.reduce((s, e) => s + (e.fiber || 0), 0)
     }),
     [dayEntries]
   );
@@ -359,6 +360,7 @@ export default function App() {
         p: food.p,
         c: food.c,
         f: food.f,
+        fiber: food.fiber ?? 0,
         updatedAt: Date.now(),
         deleted: Boolean(existing && !existing.deleted)
       }
@@ -397,7 +399,8 @@ export default function App() {
         kcal: product.kcal,
         p: product.p,
         c: product.c,
-        f: product.f
+        f: product.f,
+        fiber: product.fiber
       });
       setEntryModalOpen(true);
       setMsg('Prodotto trovato: verifica i valori e salva.', true);
@@ -615,6 +618,7 @@ export default function App() {
               p={dayTotals.p}
               c={dayTotals.c}
               f={dayTotals.f}
+              fiber={dayTotals.fiber}
               macroTargets={store.cfg.macroTargets}
             />
           </div>

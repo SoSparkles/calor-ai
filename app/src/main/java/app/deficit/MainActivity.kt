@@ -89,8 +89,8 @@ val ACTS = listOf(
     1.725 to "Alta (6–7 allenamenti)"
 )
 
-const val PROMPT = """Sei un nutrizionista. Stima calorie e macronutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi e un elemento per ogni alimento."""
-const val PROMPT_VISION = """Sei un nutrizionista. Analizza questa foto (piatto di cibo oppure tabella/etichetta nutrizionale). Se è un’etichetta nutrizionale, calcola i valori considerando eventuali grammi o porzioni indicati dall’utente (altrimenti per 100g o 1 porzione). Se è un piatto, stima alimenti, porzioni, calorie e macronutrienti. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi."""
+const val PROMPT = """Sei un nutrizionista. Stima calorie e nutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0,"fiber":0}]}, con p, c, f e fiber (fibre alimentari) in grammi e un elemento per ogni alimento. Le fibre sono già incluse nei carboidrati: non sommarle una seconda volta."""
+const val PROMPT_VISION = """Sei un nutrizionista. Analizza questa foto (piatto di cibo oppure tabella/etichetta nutrizionale). Se è un’etichetta nutrizionale, calcola i valori considerando eventuali grammi o porzioni indicati dall’utente (altrimenti per 100g o 1 porzione). Se è un piatto, stima alimenti, porzioni, calorie e nutrienti. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0,"fiber":0}]}, con p, c, f e fiber (fibre alimentari) in grammi. Le fibre sono già incluse nei carboidrati: non sommarle una seconda volta."""
 const val SYNC_FILENAME = "calorai_sync.json"
 val MEALS = listOf("Colazione", "Pranzo", "Cena", "Spuntino")
 
@@ -114,7 +114,7 @@ data class Cfg(
     val macroTargetsUpdatedAt: Long = 0L
 )
 
-data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo", val updatedAt: Long = System.currentTimeMillis())
+data class Entry(val id: Long, val name: String, val kcal: Double, val p: Double, val c: Double, val f: Double, val meal: String = "Pranzo", val updatedAt: Long = System.currentTimeMillis(), val fiber: Double = 0.0)
 data class Target(val tdee: Double, val t: Int, val clamped: Boolean)
 data class WeightRecord(val value: Double, val updatedAt: Long = 0L)
 data class SyncResult(val cfg: Cfg, val log: Map<String, List<Entry>>, val weights: Map<String, WeightRecord>, val deletedIds: Set<Long>, val statusText: String)
@@ -250,6 +250,7 @@ fun target(c: Cfg): Target {
 }
 
 fun n(x: Double) = String.format(Locale.ITALY, "%,d", x.roundToLong())
+fun nFiber(x: Double) = String.format(Locale.ITALY, "%,.1f", x)
 fun nInt(x: Int) = String.format(Locale.ITALY, "%,d", x)
 fun fmtEdit(d: Double) = if (d % 1.0 == 0.0) d.roundToLong().toString() else String.format(Locale.US, "%.1f", d)
 
@@ -326,7 +327,7 @@ fun loadLog(sp: SharedPreferences): Map<String, List<Entry>> = runCatching {
         List(a.length()) { i ->
             val e = a.getJSONObject(i)
             val rawMeal = e.optString("meal", "Pranzo")
-            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
+            Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L), e.optDouble("fiber", 0.0))
         }
     }
 }.getOrDefault(emptyMap())
@@ -336,7 +337,7 @@ fun saveLog(sp: SharedPreferences, m: Map<String, List<Entry>>) {
     m.forEach { (k, v) ->
         if (v.isNotEmpty()) {
             o.put(k, JSONArray(v.map { e ->
-                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f).put("meal", if (e.meal in MEALS) e.meal else "Pranzo").put("updatedAt", e.updatedAt)
+                JSONObject().put("id", e.id).put("name", e.name).put("kcal", e.kcal).put("p", e.p).put("c", e.c).put("f", e.f).put("fiber", e.fiber).put("meal", if (e.meal in MEALS) e.meal else "Pranzo").put("updatedAt", e.updatedAt)
             }))
         }
     }
@@ -452,6 +453,7 @@ private fun buildSyncPayload(
                     .put("p", e.p)
                     .put("c", e.c)
                     .put("f", e.f)
+                    .put("fiber", e.fiber)
                     .put("meal", if (e.meal in MEALS) e.meal else "Pranzo")
                     .put("updatedAt", e.updatedAt)
             }))
@@ -607,7 +609,7 @@ suspend fun syncWithGist(
                 remoteLog[dayKey] = List(arr.length()) { i ->
                     val e = arr.getJSONObject(i)
                     val rawMeal = e.optString("meal", "Pranzo")
-                    Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L))
+                    Entry(e.getLong("id"), e.getString("name"), e.getDouble("kcal"), e.getDouble("p"), e.getDouble("c"), e.getDouble("f"), if (rawMeal in MEALS) rawMeal else "Pranzo", e.optLong("updatedAt", 0L), e.optDouble("fiber", 0.0))
                 }
             }
         }
@@ -741,6 +743,7 @@ suspend fun estimate(cfg: Cfg, text: String, meal: String = "Pranzo"): List<Entr
             p = boundedNutrition(o, "p", 2000.0),
             c = boundedNutrition(o, "c", 2000.0),
             f = boundedNutrition(o, "f", 2000.0),
+            fiber = boundedNutrition(o, "fiber", 2000.0),
             meal = if (meal in MEALS) meal else "Pranzo"
         )
     }
@@ -796,7 +799,7 @@ suspend fun estimateImage(cfg: Cfg, bitmap: Bitmap, note: String, meal: String):
     if (items.length() == 0) error("Nessun alimento riconosciuto. Riprova.")
     List(items.length()) { i ->
         val o = items.getJSONObject(i)
-        Entry(nextId(i), o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80), boundedNutrition(o, "kcal", 20000.0), boundedNutrition(o, "p", 2000.0), boundedNutrition(o, "c", 2000.0), boundedNutrition(o, "f", 2000.0), if (meal in MEALS) meal else "Pranzo")
+        Entry(nextId(i), o.optString("name", "Alimento").trim().ifBlank { "Alimento" }.take(80), boundedNutrition(o, "kcal", 20000.0), boundedNutrition(o, "p", 2000.0), boundedNutrition(o, "c", 2000.0), boundedNutrition(o, "f", 2000.0), if (meal in MEALS) meal else "Pranzo", fiber = boundedNutrition(o, "fiber", 2000.0))
     }
 }
 
@@ -1243,31 +1246,46 @@ fun App(sp: SharedPreferences) {
             modifier = Modifier.padding(vertical = 8.dp)
         )
 
-        Row(Modifier.fillMaxWidth().padding(bottom = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf(
-                Triple("Proteine", list.sumOf { it.p }, cfg.macroProteinTarget),
-                Triple("Carboidrati", list.sumOf { it.c }, cfg.macroCarbsTarget),
-                Triple("Grassi", list.sumOf { it.f }, cfg.macroFatTarget)
-            ).forEach { (label, value, target) ->
-                Surface(
-                    Modifier.weight(1f),
-                    color = MaterialTheme.colorScheme.surface,
-                    shape = MaterialTheme.shapes.medium,
-                    tonalElevation = 2.dp
-                ) {
-                    Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Text("${n(value)} / ${n(target)} g", fontWeight = FontWeight.SemiBold, color = MaterialTheme.colorScheme.onSurface)
-                        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
-                        Box(
-                            Modifier.fillMaxWidth().height(4.dp)
-                                .background(Ln, RoundedCornerShape(4.dp))
+        val counters = listOf<Triple<String, Double, Double?>>(
+            Triple("Proteine", list.sumOf { it.p }, cfg.macroProteinTarget),
+            Triple("Carboidrati", list.sumOf { it.c }, cfg.macroCarbsTarget),
+            Triple("Grassi", list.sumOf { it.f }, cfg.macroFatTarget),
+            Triple("Fibre", list.sumOf { it.fiber }, null)
+        )
+        Column(
+            Modifier.fillMaxWidth().padding(bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            counters.chunked(2).forEach { rowCounters ->
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    rowCounters.forEach { (label, value, target) ->
+                        Surface(
+                            Modifier.weight(1f),
+                            color = MaterialTheme.colorScheme.surface,
+                            shape = MaterialTheme.shapes.medium,
+                            tonalElevation = 2.dp
                         ) {
-                            Box(
-                                Modifier.fillMaxWidth(
-                                    if (target > 0) (value / target).toFloat().coerceIn(0f, 1f) else 0f
-                                ).height(4.dp)
-                                    .background(if (value > target) Wa else Ac, RoundedCornerShape(4.dp))
-                            )
+                            Column(Modifier.padding(10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    if (target == null) "${nFiber(value)} g" else "${n(value)} / ${n(target)} g",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                                if (target != null) {
+                                    Box(
+                                        Modifier.fillMaxWidth().height(4.dp)
+                                            .background(Ln, RoundedCornerShape(4.dp))
+                                    ) {
+                                        Box(
+                                            Modifier.fillMaxWidth(
+                                                if (target > 0) (value / target).toFloat().coerceIn(0f, 1f) else 0f
+                                            ).height(4.dp)
+                                                .background(if (value > target) Wa else Ac, RoundedCornerShape(4.dp))
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -1367,7 +1385,7 @@ fun App(sp: SharedPreferences) {
                 ) {
                     Column(Modifier.weight(1f).padding(end = 8.dp)) {
                         Text(e.name, fontWeight = FontWeight.Medium)
-                        Text("P ${n(e.p)} · C ${n(e.c)} · G ${n(e.f)}", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
+                        Text("P ${n(e.p)} · C ${n(e.c)} · G ${n(e.f)} · Fibre ${nFiber(e.fiber)} g", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 12.sp)
                     }
                     Text("${n(e.kcal)} kcal", fontWeight = FontWeight.SemiBold)
                     TextButton({
@@ -1551,6 +1569,7 @@ fun EntryDialog(initial: Entry?, defaultMeal: String = "Pranzo", onSave: (Entry)
     var p by remember { mutableStateOf(initial?.let { fmtEdit(it.p) } ?: "0") }
     var c by remember { mutableStateOf(initial?.let { fmtEdit(it.c) } ?: "0") }
     var f by remember { mutableStateOf(initial?.let { fmtEdit(it.f) } ?: "0") }
+    var fiber by remember { mutableStateOf(initial?.let { fmtEdit(it.fiber) } ?: "0") }
     var meal by remember { mutableStateOf(initial?.meal?.takeIf { it in MEALS } ?: defaultMeal) }
 
     AlertDialog(
@@ -1568,6 +1587,7 @@ fun EntryDialog(initial: Entry?, defaultMeal: String = "Pranzo", onSave: (Entry)
                 Field("Proteine (g)", p, { p = it }, num = true)
                 Field("Carboidrati (g)", c, { c = it }, num = true)
                 Field("Grassi (g)", f, { f = it }, num = true, ime = ImeAction.Done)
+                Field("Fibre (g)", fiber, { fiber = it }, num = true, ime = ImeAction.Done)
             }
         },
         confirmButton = {
@@ -1580,7 +1600,8 @@ fun EntryDialog(initial: Entry?, defaultMeal: String = "Pranzo", onSave: (Entry)
                         p = max(0.0, p.replace(',', '.').toDoubleOrNull() ?: 0.0),
                         c = max(0.0, c.replace(',', '.').toDoubleOrNull() ?: 0.0),
                         f = max(0.0, f.replace(',', '.').toDoubleOrNull() ?: 0.0),
-                        meal = meal
+                        meal = meal,
+                        fiber = max(0.0, fiber.replace(',', '.').toDoubleOrNull() ?: 0.0)
                     )
                 )
             }) { Text("Salva") }

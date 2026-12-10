@@ -326,7 +326,8 @@ export function EntryModal({ open, entry, defaultMeal, isSaved = false, onClose,
     kcal: '',
     p: 0,
     c: 0,
-    f: 0
+    f: 0,
+    fiber: 0
   });
 
   useEffect(() => {
@@ -344,6 +345,7 @@ export function EntryModal({ open, entry, defaultMeal, isSaved = false, onClose,
           p: 0,
           c: 0,
           f: 0,
+          fiber: 0,
           saveAsFavorite: false
         });
       }
@@ -368,6 +370,7 @@ export function EntryModal({ open, entry, defaultMeal, isSaved = false, onClose,
       p: Math.max(0, Number(form.p) || 0),
       c: Math.max(0, Number(form.c) || 0),
       f: Math.max(0, Number(form.f) || 0),
+      fiber: Math.max(0, Number(form.fiber) || 0),
       updatedAt: Date.now()
     }, Boolean(form.saveAsFavorite));
   }
@@ -428,6 +431,18 @@ export function EntryModal({ open, entry, defaultMeal, isSaved = false, onClose,
               className="w-full bg-bg text-tx border border-ln focus:border-ac rounded-xl px-3 py-2 text-sm outline-none"
             />
           </div>
+        </div>
+        <div>
+          <label className="block text-xs text-mt mb-1">Fibre (g)</label>
+          <input
+            type="number"
+            min="0"
+            max="2000"
+            step="0.1"
+            value={form.fiber ?? 0}
+            onChange={e => updateField('fiber', e.target.value)}
+            className="w-full bg-bg text-tx border border-ln focus:border-ac rounded-xl px-3 py-2 text-sm outline-none"
+          />
         </div>
         <div className="grid grid-cols-2 gap-2.5">
           <div>

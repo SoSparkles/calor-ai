@@ -2,10 +2,10 @@ export const MEALS = ['Colazione', 'Pranzo', 'Cena', 'Spuntino'];
 export const SYNC_FILENAME = 'calorai_sync.json';
 
 export const PROMPT_TEXT =
-  'Sei un nutrizionista. Stima calorie e macronutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi e un elemento per ogni alimento.';
+  'Sei un nutrizionista. Stima calorie e nutrienti di ciò che descrive l’utente: usa i grammi indicati, altrimenti una porzione tipica. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0,"fiber":0}]}, con p, c, f e fiber (fibre alimentari) in grammi e un elemento per ogni alimento. Le fibre sono già incluse nei carboidrati: non sommarle una seconda volta.';
 
 export const PROMPT_VISION =
-  'Sei un nutrizionista. Analizza questa foto (piatto di cibo oppure tabella/etichetta nutrizionale). Se è un’etichetta nutrizionale, calcola i valori considerando eventuali grammi o porzioni indicati dall’utente (altrimenti per 100g o 1 porzione). Se è un piatto, stima alimenti, porzioni, calorie e macronutrienti. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0}]}, con p, c, f in grammi.';
+  'Sei un nutrizionista. Analizza questa foto (piatto di cibo oppure tabella/etichetta nutrizionale). Se è un’etichetta nutrizionale, calcola i valori considerando eventuali grammi o porzioni indicati dall’utente (altrimenti per 100g o 1 porzione). Se è un piatto, stima alimenti, porzioni, calorie e nutrienti. Rispondi SOLO con JSON nel formato {"items":[{"name":"...","kcal":0,"p":0,"c":0,"f":0,"fiber":0}]}, con p, c, f e fiber (fibre alimentari) in grammi. Le fibre sono già incluse nei carboidrati: non sommarle una seconda volta.';
 
 export const DEFAULT_CFG = {
   key: '',
@@ -53,6 +53,10 @@ export function nextId(offset = 0) {
 
 export function fmtNum(v) {
   return Math.round(v).toLocaleString('it-IT');
+}
+
+export function fmtFiber(v) {
+  return Number(v).toLocaleString('it-IT', { maximumFractionDigits: 1 });
 }
 
 export function calcTarget(c) {
@@ -162,6 +166,7 @@ async function callOpenAiCompatible(cfg, model, messages, meal) {
     p: boundedNutrition(o.p, 2000),
     c: boundedNutrition(o.c, 2000),
     f: boundedNutrition(o.f, 2000),
+    fiber: boundedNutrition(o.fiber, 2000),
     meal: MEALS.includes(meal) ? meal : 'Pranzo',
     updatedAt: Date.now()
   }));

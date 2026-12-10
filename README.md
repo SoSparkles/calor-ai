@@ -10,7 +10,7 @@ Tracker multi-piattaforma per deficit calorico, macronutrienti e peso corporeo c
 
 ## Funzionalità
 
-- **Stima IA da testo e foto**: descrivi cosa hai mangiato oppure carica/scatta la foto di un piatto o di un'etichetta nutrizionale per stimare calorie, proteine, carboidrati e grassi. Attualmente utilizza endpoint compatibili OpenAI (Groq di default), con supporto pianificato per qualsiasi modello o provider IA.
+- **Stima IA da testo e foto**: descrivi cosa hai mangiato oppure carica/scatta la foto di un piatto o di un'etichetta nutrizionale per stimare calorie, proteine, carboidrati, grassi e fibre alimentari. Il contatore delle fibre giornaliere è disponibile su Web, Android e iOS. Attualmente utilizza endpoint compatibili OpenAI (Groq di default), con supporto pianificato per qualsiasi modello o provider IA.
 - **Diario giornaliero e fasce pasto**: organizza i pasti in *Colazione*, *Pranzo*, *Cena* e *Spuntino* con inserimento o modifica manuale e navigazione rapida tra i giorni.
 - **Fabbisogno e andamento**: calcola BMR e TDEE tramite la formula di Mifflin-St Jeor, visualizza l'anello calorico giornaliero e monitora i trend a **7 e 30 giorni** per calorie e peso corporeo.
 - **Obiettivi macro**: imposta i target giornalieri di proteine, carboidrati e grassi sincronizzati automaticamente tra Web, Android e iOS.

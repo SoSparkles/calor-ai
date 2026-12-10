@@ -11,7 +11,9 @@ const BACKUP_CFG_KEYS = new Set([
 ]);
 
 export function foodKey(food) {
-  return [food.name, food.kcal, food.p, food.c, food.f]
+  const values = [food.name, food.kcal, food.p, food.c, food.f];
+  if (Number(food.fiber) > 0) values.push(food.fiber);
+  return values
     .map(value => String(value).trim().toLowerCase())
     .join('|');
 }
@@ -64,6 +66,7 @@ export async function lookupFoodByBarcode(value, grams = 100, fetcher = fetch) {
     p: roundNutrition(requiredNutrient(nutriments, ['proteins_100g', 'proteins_value']) * ratio),
     c: roundNutrition(requiredNutrient(nutriments, ['carbohydrates_100g', 'carbohydrates_value']) * ratio),
     f: roundNutrition(requiredNutrient(nutriments, ['fat_100g', 'fat_value']) * ratio),
+    fiber: roundNutrition((firstFinite(nutriments.fiber_100g, nutriments.fiber_value) ?? 0) * ratio),
     grams: quantity,
     barcode: code
   };
@@ -109,10 +112,11 @@ function validateEntry(entry) {
       !MEALS.includes(entry.meal) ||
       !Number.isFinite(entry.kcal) || entry.kcal < 0 || entry.kcal > MAX_NUTRITION ||
       !['p', 'c', 'f'].every(key => Number.isFinite(entry[key]) && entry[key] >= 0 && entry[key] <= 2000) ||
+      (entry.fiber !== undefined && (!Number.isFinite(entry.fiber) || entry.fiber < 0 || entry.fiber > 2000)) ||
       (entry.updatedAt !== undefined && (!Number.isFinite(entry.updatedAt) || entry.updatedAt < 0))) {
     throw new Error('Il backup contiene un alimento non valido.');
   }
-  return { ...entry, name: entry.name.trim() };
+  return { ...entry, fiber: entry.fiber ?? 0, name: entry.name.trim() };
 }
 
 function validateLog(log) {
@@ -155,11 +159,12 @@ function validateSavedFoods(savedFoods) {
     if (!isObject(food) || typeof food.name !== 'string' || !food.name.trim() || food.name.length > 80 ||
         !Number.isFinite(food.kcal) || food.kcal < 0 || food.kcal > MAX_NUTRITION ||
         !['p', 'c', 'f'].every(field => Number.isFinite(food[field]) && food[field] >= 0 && food[field] <= 2000) ||
+        (food.fiber !== undefined && (!Number.isFinite(food.fiber) || food.fiber < 0 || food.fiber > 2000)) ||
         !Number.isFinite(food.updatedAt) || food.updatedAt < 0 ||
         typeof food.deleted !== 'boolean' || key !== foodKey(food)) {
       throw new Error('Il backup contiene un alimento salvato non valido.');
     }
-    result[key] = { ...food, name: food.name.trim() };
+    result[key] = { ...food, fiber: food.fiber ?? 0, name: food.name.trim() };
   }
   if (Object.values(result).filter(food => !food.deleted).length > 200) {
     throw new Error('Il backup supera il limite di 200 alimenti frequenti.');
@@ -235,10 +240,10 @@ export function createCsvRows(state, type) {
     return `"${text.replace(/"/g, '""')}"`;
   };
   if (type === 'entries') {
-    const rows = [['data', 'pasto', 'alimento', 'kcal', 'proteine_g', 'carboidrati_g', 'grassi_g']];
+    const rows = [['data', 'pasto', 'alimento', 'kcal', 'proteine_g', 'carboidrati_g', 'grassi_g', 'fibre_g']];
     for (const day of Object.keys(state.log || {}).sort()) {
       for (const entry of state.log[day] || []) {
-        rows.push([day, entry.meal, entry.name, entry.kcal, entry.p, entry.c, entry.f]);
+        rows.push([day, entry.meal, entry.name, entry.kcal, entry.p, entry.c, entry.f, entry.fiber ?? 0]);
       }
     }
     return rows.map(row => row.map(escape).join(',')).join('\r\n');
@@ -262,6 +267,7 @@ export function createFoodEntry(food, meal) {
     p: food.p,
     c: food.c,
     f: food.f,
+    fiber: food.fiber ?? 0,
     updatedAt: Date.now()
   };
 }

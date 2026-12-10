@@ -1,4 +1,4 @@
-import { fmtNum } from '../api.js';
+import { fmtFiber, fmtNum } from '../api.js';
 
 export function MealGroupCard({ mealName, items, onEdit, onDelete, isSaved, onToggleSaved }) {
   const subtotal = items.reduce((s, e) => s + e.kcal, 0);
@@ -22,7 +22,7 @@ export function MealGroupCard({ mealName, items, onEdit, onDelete, isSaved, onTo
             >
               <div className="font-medium text-sm truncate">{item.name}</div>
               <div className="text-mt text-xs">
-                P {fmtNum(item.p)} · C {fmtNum(item.c)} · G {fmtNum(item.f)}
+                P {fmtNum(item.p)} · C {fmtNum(item.c)} · G {fmtNum(item.f)} · Fibre {fmtFiber(item.fiber ?? 0)} g
               </div>
             </div>
             <div className="font-bold text-sm whitespace-nowrap">

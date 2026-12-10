@@ -1,7 +1,7 @@
 import { useMemo } from 'react';
-import { fmtNum, shiftDate, parseLocalDate, localDateStr } from '../api.js';
+import { fmtNum, fmtFiber, shiftDate, parseLocalDate, localDateStr } from '../api.js';
 
-export function CalorieRing({ kcal, target, p, c, f, macroTargets = { p: 0, c: 0, f: 0 } }) {
+export function CalorieRing({ kcal, target, p, c, f, fiber = 0, macroTargets = { p: 0, c: 0, f: 0 } }) {
   const circumference = 2 * Math.PI * 92;
   const rem = target.t - Math.round(kcal);
   const over = rem < 0;
@@ -45,15 +45,19 @@ export function CalorieRing({ kcal, target, p, c, f, macroTargets = { p: 0, c: 0
         {[
           ['p', 'Proteine', p],
           ['c', 'Carboidrati', c],
-          ['f', 'Grassi', f]
+          ['f', 'Grassi', f],
+          ['fiber', 'Fibre', fiber]
         ].map(([key, label, amount]) => {
-          const goal = Number(macroTargets?.[key]) || 0;
+          const goal = key === 'fiber' ? 0 : Number(macroTargets?.[key]) || 0;
           const progress = goal > 0 ? Math.min((amount / goal) * 100, 100) : 0;
           return (
             <div key={key} className="bg-bg border border-ln rounded-xl px-3 py-2">
               <div className="flex items-center justify-between text-xs gap-2">
                 <span className="text-mt">{label}</span>
-                <span className="font-semibold">{fmtNum(amount)} g <span className="text-mt font-normal">/ {goal ? `${fmtNum(goal)} g` : 'nessun obiettivo'}</span></span>
+                <span className="font-semibold">
+                  {key === 'fiber' ? fmtFiber(amount) : fmtNum(amount)} g
+                  {key !== 'fiber' && <span className="text-mt font-normal"> / {goal ? `${fmtNum(goal)} g` : 'nessun obiettivo'}</span>}
+                </span>
               </div>
               {goal > 0 && (
                 <div
